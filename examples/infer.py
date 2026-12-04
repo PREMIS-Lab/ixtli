@@ -2,7 +2,7 @@
 k tiles are chosen and the head classifies their features.
 
 The features of every tile are read from the cohort's feature file and the chosen rows are
-taken; in deployment only the chosen tiles need to be encoded.
+taken; examples/infer_slide.py instead reads and encodes only the chosen tiles from the slide.
 
 Usage::
 
@@ -40,14 +40,11 @@ def main(argv=None):
     coords, _ = read_coords(cohort, args.slide)
     rng = np.random.default_rng(args.seed)
     if unet is None:                                   # a run trained without a selector
-        tiles = rng.choice(len(coords), min(args.k, len(coords)), replace=False)
+        tiles = inference.choose_tiles(settings, args.k, rng, n=len(coords))
     else:
         thumb, level0 = read_thumbnail(cohort, args.slide, settings['thumbnail_size'])
         scores = inference.selector_scores(unet, thumb, coords, level0, settings['grid_size'], args.device)
-        if settings.get('noise') == 'none':            # a run trained without the Gumbel noise
-            tiles = inference.top_tiles(scores, args.k)
-        else:
-            tiles = inference.sample_tiles(scores, args.k, rng, settings.get('sample_temperature', 1.0))
+        tiles = inference.choose_tiles(settings, args.k, rng, scores)
 
     with h5py.File(cohort.feature_path(args.slide), 'r') as f:
         features = torch.from_numpy(f[cohort.feature_key][np.sort(tiles)].astype(np.float32)).to(args.device)

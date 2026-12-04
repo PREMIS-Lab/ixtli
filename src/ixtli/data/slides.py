@@ -1,4 +1,4 @@
-"""Thumbnails, tile coordinates and feature bags of a slide.
+"""Thumbnails, tile coordinates, tile images and feature bags of a slide.
 
 A slide's thumbnail is read once, resized to a square of the selector's input size, and
 stored together with the slide's level-0 size, which places each tile on the thumbnail
@@ -10,10 +10,15 @@ size, resized to a square with Lanczos filtering; the level-0 size is the slide'
 cohort stored as images, the thumbnail is the cohort's thumbnail file or, without one, the
 full image, and the level-0 size is the ``level_dim`` attribute stored with the tile
 coordinates, or the full image's own size.
+
+At deployment the tiles are read from the whole-slide image as TRIDENT's patcher reads
+them when it extracts features (:func:`read_tiles`), so that an encoder given these tiles
+returns the features the model was trained on.
 """
 import hashlib
 import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
 
 import h5py
 import numpy as np
@@ -86,11 +91,7 @@ def read_thumbnail(cohort, slide_id, size):
     if wsi and os.path.exists(wsi):
         slide = openslide.OpenSlide(wsi)
         try:
-            lw, lh = slide.level_dimensions[-1]
-            if lw * lh > MAX_THUMBNAIL_SOURCE_PIXELS:
-                raise ValueError(f'{wsi}: smallest level is {lw} x {lh}, too large to read')
-            thumb = slide.get_thumbnail((size, size)).convert('RGB')
-            level0 = slide.dimensions
+            return wsi_thumbnail(slide, size, name=wsi)
         finally:
             slide.close()
     else:
@@ -110,6 +111,104 @@ def read_thumbnail(cohort, slide_id, size):
         thumb = img.convert('RGB')
     thumb = thumb.resize((size, size), Image.Resampling.LANCZOS)
     return np.asarray(thumb, dtype=np.uint8), (int(level0[0]), int(level0[1]))
+
+
+def wsi_thumbnail(slide, size, name='slide'):
+    """Square thumbnail and level-0 size of an open whole-slide image, as :func:`read_thumbnail`
+    reads them; ``name`` goes in the error message.
+
+    Raises
+    ------
+    ValueError
+        If the slide has no pyramid: its smallest level is above ``MAX_THUMBNAIL_SOURCE_PIXELS``.
+    """
+    lw, lh = slide.level_dimensions[-1]
+    if lw * lh > MAX_THUMBNAIL_SOURCE_PIXELS:
+        raise ValueError(f'{name}: smallest level is {lw} x {lh}, too large to read')
+    thumb = slide.get_thumbnail((size, size)).convert('RGB').resize((size, size), Image.Resampling.LANCZOS)
+    level0 = slide.dimensions
+    return np.asarray(thumb, dtype=np.uint8), (int(level0[0]), int(level0[1]))
+
+
+@dataclass(frozen=True)
+class TileGrid:
+    """The size of the tiles of a slide: ``patch_size``, the side in pixels at the target
+    magnification, and ``downsample``, the level-0 pixels per target pixel (2 for 20x tiles
+    on a 40x slide)."""
+    patch_size: int
+    downsample: float
+
+    @classmethod
+    def from_attrs(cls, attrs):
+        """The grid of TRIDENT's attributes of a ``coords`` dataset: ``patch_size`` with
+        ``level0_magnification`` and ``target_magnification``, or with ``patch_size_level0``."""
+        if 'patch_size' not in attrs:
+            raise ValueError('the coords have no patch_size attribute')
+        patch_size = int(attrs['patch_size'])
+        if 'level0_magnification' in attrs and 'target_magnification' in attrs:
+            downsample = float(attrs['level0_magnification']) / float(attrs['target_magnification'])
+        elif 'patch_size_level0' in attrs:
+            downsample = float(attrs['patch_size_level0']) / patch_size
+        else:
+            raise ValueError('the coords give neither the magnifications nor patch_size_level0')
+        return cls(patch_size, downsample)
+
+
+def read_tile_grid(path):
+    """Level-0 tile coordinates and their :class:`TileGrid` from an HDF5 file with a ``coords``
+    dataset written by TRIDENT: the coordinates of its patching step or a feature file.
+
+    Returns
+    -------
+    coords : ndarray of int, shape (N, 2)
+    grid : TileGrid
+    """
+    with h5py.File(path, 'r') as f:
+        ds = f['coords']
+        return np.asarray(ds[:]).astype(np.int64), TileGrid.from_attrs(dict(ds.attrs))
+
+
+def tile_level(level_downsamples, downsample, tolerance=0.1):
+    """The pyramid level TRIDENT's patcher reads a tile from: the level whose downsample is
+    within ``tolerance`` of ``downsample``, else the highest level below it, else, for a tile
+    finer than level 0, the first level above it."""
+    for level, d in enumerate(level_downsamples):
+        if abs(d - downsample) <= tolerance:
+            return level
+    if downsample >= level_downsamples[0]:
+        return max(level for level, d in enumerate(level_downsamples) if d <= downsample)
+    return next(level for level, d in enumerate(level_downsamples) if d >= downsample)
+
+
+def read_tiles(slide, coords, grid):
+    """Images of the tiles at ``coords``, read as TRIDENT's patcher reads them for its features.
+
+    Each tile covers ``patch_size * downsample`` level-0 pixels. It is read with OpenSlide's
+    ``read_region`` from the level of :func:`tile_level`, at that level's integer downsample,
+    converted to RGB, and resized to ``patch_size`` with PIL's default filter, as TRIDENT's
+    ``WSIPatcher`` does with ``pil=True``. An encoder's own transforms then apply to these images
+    as in TRIDENT's feature step.
+
+    Parameters
+    ----------
+    slide : openslide.OpenSlide
+        The open slide (any object with ``level_downsamples`` and ``read_region``).
+    coords : ndarray, shape (N, 2)
+        Level-0 ``(x, y)`` of the tiles' top-left corners.
+    grid : TileGrid
+
+    Returns
+    -------
+    list of PIL.Image.Image
+        RGB images of ``patch_size`` x ``patch_size`` pixels, in the order of ``coords``.
+    """
+    level = tile_level([float(d) for d in slide.level_downsamples], grid.downsample)
+    side = round(round(grid.patch_size * grid.downsample) / int(slide.level_downsamples[level]))
+    tiles = []
+    for x, y in np.asarray(coords):
+        tile = slide.read_region((int(x), int(y)), level, (side, side)).convert('RGB')
+        tiles.append(tile.resize((grid.patch_size, grid.patch_size)))
+    return tiles
 
 
 class ThumbnailCache:

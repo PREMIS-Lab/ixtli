@@ -37,7 +37,8 @@ cohort file with a label table and a fold in this format, and
 |---|---|---|
 | `features` (the dataset named by `features.key`) | [N, D] float16 or float32 | one feature per tile |
 | `coords` | [N, 2] integers | level-0 `(x, y)` of each tile's top-left corner, in the order of `features` |
-| `coords` attribute `patch_size_level0` | integer | level-0 side of a tile, written by TRIDENT; the library does not read it |
+| `coords` attributes `patch_size`, `level0_magnification`, `target_magnification` | numbers | the tile side at the target magnification and the two magnifications, written by TRIDENT; read only for inference from the slide file (`read_tile_grid`) |
+| `coords` attribute `patch_size_level0` | integer | level-0 side of a tile, written by TRIDENT; read for inference from the slide file when the magnifications are missing |
 | `coords` attribute `level_dim` | [2] integers | level-0 width and height of the slide; needed for cohorts stored as images, read from the slide otherwise |
 
 The selector places each tile on its score map from `coords` and the slide's level-0 size, so

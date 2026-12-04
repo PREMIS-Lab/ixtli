@@ -116,6 +116,26 @@ tiles = inference.sample_tiles(scores, 256, np.random.default_rng(0),
 probabilities = inference.predict(head, features_of(tiles))   # features of the chosen tiles
 ```
 
+`inference.predict_slide` does the same from the whole-slide image, and reads and encodes only
+the k chosen tiles. The candidate tiles are TRIDENT's tile coordinates (its patching step, which
+encodes nothing), and the encoder is a function given by the caller, from a list of tile images
+to their features, so the library does not depend on any encoder:
+
+```python
+from ixtli.data.slides import read_tile_grid
+
+coords, grid = read_tile_grid('job/20x_256px_0px_overlap/patches/SLIDE_patches.h5')
+result = inference.predict_slide('SLIDE.svs', coords, grid, encoder, unet, head, settings,
+                                 k=256, rng=np.random.default_rng(0))
+result.probabilities, result.tiles
+```
+
+The tiles reach the encoder as TRIDENT's patcher reads them (256 px at 20x); the encoder must
+then prepare them as the run's features were prepared, since another preparation gives other
+features without any error. `examples/infer_slide.py` builds the encoder from TRIDENT's CONCH
+v1.5, and its `--check` compares the features and the prediction with a TRIDENT feature file of
+the slide. Training still reads the features of every tile.
+
 ## Layout
 
 ```
@@ -130,7 +150,8 @@ src/ixtli/
   train/ixtli.py         the trainer (ixtli-train)
   data/synthetic.py      a small synthetic cohort, for the examples and the tests
 examples/                a quickstart notebook, a commented cohort file with labels and a fold,
-                         the synthetic cohort, inference on one slide
+                         the synthetic cohort, inference on one slide from its features or
+                         from the slide file
 docs/                    the input format
 tests/                   unit tests and a synthetic training and inference run
 ```
