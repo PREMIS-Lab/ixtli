@@ -1,0 +1,154 @@
+# ixtli
+
+ixtli classifies a whole-slide image from a small number of tiles chosen on its thumbnail.
+A U-Net scores every tile from the slide thumbnail, a Gumbel top-k draws k tiles from the
+scores, and only those tiles are encoded and classified by an attention-MIL head. The
+selector and the head are trained together, in one stage, from the classification loss.
+
+- **Selector.** A U-Net with a ResNet-34 encoder initialized from ImageNet and a random
+  decoder maps a 1024 x 1024 thumbnail to a 336 x 336 score map, read at each tile's grid
+  cell.
+- **Selection.** At inference, k tiles are drawn without replacement with probability
+  proportional to softmax(s / T) (Gumbel top-k); the paper uses T = 0.5. In training the
+  draw is relaxed with the entropic optimal-transport soft top-k of Xie et al. (2020).
+- **Classifier.** Attention-based MIL with gated attention (Ilse et al., 2018), at the
+  layer sizes of CLAM-SB, trained from random weights. Its attention is restricted to the
+  selected tiles.
+- **Training step.** Each slide is classified at three budgets, following the sandwich
+  rule of Yu and Huang (2019): 4 tiles, a budget drawn log-uniformly on [4, 64], and the
+  whole bag. An alignment term trains the distribution of the selector's scores towards
+  the head's attention over the whole bag.
+
+
+The trainer's docstring (`src/ixtli/train/ixtli.py`) describes the model, the objective and
+every ablation switch.
+
+The experiments of the paper (the competitor methods, the evaluation over tile budgets,
+the baselines on every tile, the cost, the statistics, the figures and the tables) are
+built on this library in a separate repository, `ixtli-experiments`.
+
+## Install
+
+Python 3.11 or later, with pip:
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"     # the library and pytest, from a clone of this repository
+pytest                      # unit tests and a synthetic training and inference run, CPU only
+```
+
+PyTorch comes from PyPI; for a given CUDA version, install the matching `torch` and
+`torchvision` first, as described at pytorch.org.
+
+OpenSlide comes with `openslide-bin`; no system package is needed.
+
+## Quickstart
+
+`examples/quickstart.ipynb` walks through the basic example in a notebook: the input format, a
+short training on the CPU and the inference on one slide (`pip install -e ".[examples]"` adds
+Jupyter and matplotlib). The same steps from the command line, on a synthetic cohort of twelve
+slides, take a few minutes on the CPU:
+
+```bash
+python examples/make_synthetic_cohort.py /tmp/ixtli_demo
+ixtli-train --cohort /tmp/ixtli_demo/cohort.yaml --output-root /tmp/ixtli_demo/outputs \
+    --folds 0 --seed 0 --epochs 20 --lr 1e-3 --patience 20 --k 8 --k-min 2 --unet-arch simple \
+    --thumbnail-size 64 --grid-size 32 --device cpu
+python examples/infer.py --cohort /tmp/ixtli_demo/cohort.yaml \
+    --output-root /tmp/ixtli_demo/outputs --run ixtli_seed0 --fold 0 --slide slide00 --k 8
+```
+
+## Data
+
+A cohort is described by one `cohort.yaml` that names the label table, the split files,
+the per-slide feature files and the slide images (`docs/data.md`). Each feature file is an
+HDF5 file with the tile features under `features` and the level-0 coordinates of the tiles'
+top-left corners under `coords`. `examples/cohort.yaml` is a commented cohort file, with a
+label table (`examples/labels.csv`) and a fold (`examples/splits/splits_0.csv`) in this format.
+
+## Training
+
+Every output goes under an output root, `IXTLI_OUTPUT` or `--output-root`:
+
+```
+$IXTLI_OUTPUT/<cohort>/<run>/                    run.yaml, checkpoints/, history_fold_{k}.csv
+$IXTLI_OUTPUT/cache/<cohort>/thumbnails_<size>/  thumbnails
+```
+
+```bash
+export IXTLI_DATA=/path/to/data IXTLI_OUTPUT=/path/to/outputs
+
+# ixtli with the recipe of the paper (T = 0.5) on ten folds
+ixtli-train --cohort cohort.yaml --folds 0-9 --seed 32 --sample-temperature 0.5 \
+    --run ixtli_temp05_seed32
+
+# an ablation: a run of its own name, with trainer switches
+ixtli-train --cohort cohort.yaml --folds 0-9 --seed 32 --attn-align 0 --run ixtli_align0_seed32
+```
+
+A run writes `run.yaml` with its settings and, per fold, `checkpoints/unet_fold_{k}.pt`,
+`checkpoints/head_fold_{k}.pt` and `history_fold_{k}.csv`. A fold whose two checkpoints exist
+is skipped, so a run can be resumed.
+
+## Inference
+
+`ixtli.inference` loads a trained fold, scores the tiles on the thumbnail, draws k of them
+and classifies them; only the chosen tiles need features.
+
+```python
+import numpy as np
+import torch
+from ixtli import config, inference
+from ixtli.data.slides import read_coords, read_thumbnail
+
+cohort = config.load_cohort('cohort.yaml')
+run = inference.resolve_run(config.output_root(), cohort, 'ixtli_temp05_seed32')
+settings = inference.read_run(run)
+unet = inference.load_selector(run, fold=0)
+head = inference.load_head(run, fold=0, in_dim=cohort.feature_dim, n_classes=cohort.n_classes)
+
+thumb, level0 = read_thumbnail(cohort, slide_id, settings['thumbnail_size'])
+coords, _ = read_coords(cohort, slide_id)
+scores = inference.selector_scores(unet, thumb, coords, level0, settings['grid_size'])
+tiles = inference.sample_tiles(scores, 256, np.random.default_rng(0),
+                               settings.get('sample_temperature', 1.0))
+probabilities = inference.predict(head, features_of(tiles))   # features of the chosen tiles
+```
+
+## Layout
+
+```
+src/ixtli/
+  config.py              cohort files and output locations
+  selection.py           Gumbel top-k, soft top-k, sampling without replacement
+  inference.py           a trained run: selector scores, the draw of k tiles, the prediction
+  metrics.py             slide-level metrics
+  data/                  labels and folds; thumbnails, coordinates and feature bags
+  models/                selector U-Nets; attention-MIL heads (gated ABMIL, CLAM-SB, CLAM-MB,
+                         DSMIL, ACMIL, TransMIL, DTFD-MIL)
+  train/ixtli.py         the trainer (ixtli-train)
+  data/synthetic.py      a small synthetic cohort, for the examples and the tests
+examples/                a quickstart notebook, a commented cohort file with labels and a fold,
+                         the synthetic cohort, inference on one slide
+docs/                    the input format
+tests/                   unit tests and a synthetic training and inference run
+```
+
+## References
+
+- Cao, Z. et al. Learning to rank: from pairwise approach to listwise approach. ICML 2007.
+- He, K. et al. Deep residual learning for image recognition. CVPR 2016.
+- Ilse, M., Tomczak, J., Welling, M. Attention-based deep multiple instance learning.
+  ICML 2018.
+- Kool, W., van Hoof, H., Welling, M. Stochastic beams and where to find them: the
+  Gumbel-top-k trick for sampling sequences without replacement. ICML 2019.
+- Lu, M. Y. et al. Data-efficient and weakly supervised computational pathology on
+  whole-slide images. Nature Biomedical Engineering, 2021.
+- Xie, Y. et al. Differentiable top-k operator with optimal transport. NeurIPS 2020.
+- Yu, J., Huang, T. Universally slimmable networks and improved training techniques.
+  ICCV 2019.
+
+## License
+
+Apache 2.0 (`LICENSE`).

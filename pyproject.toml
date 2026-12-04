@@ -1,0 +1,51 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ixtli"
+version = "0.1.0"
+description = "Whole-slide image classification from a few tiles chosen on the thumbnail: a U-Net selector and an attention-MIL head trained together."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { file = "LICENSE" }
+authors = [
+    { name = "Dagoberto Pulido Arias", email = "dpulido@mgh.harvard.edu" },
+]
+keywords = ["computational-pathology", "whole-slide-imaging", "multiple-instance-learning", "tile-selection"]
+classifiers = [
+    "Programming Language :: Python :: 3.11",
+    "Topic :: Scientific/Engineering :: Image Processing",
+    "Topic :: Scientific/Engineering :: Medical Science Apps.",
+]
+dependencies = [
+    "h5py>=3.15.1",
+    "numpy>=2.4.1",
+    "openslide-bin",
+    "openslide-python>=1.4.3",
+    "pandas>=3.0.0",
+    "pillow>=12.1.0",
+    "pyyaml>=6.0.3",
+    "scikit-learn>=1.8.0",
+    "torch>=2.10.0",
+    "torchvision>=0.25.0",
+    "tqdm>=4.67.1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3",
+]
+examples = [
+    "matplotlib>=3.8",
+    "notebook>=7.0",
+]
+
+[project.scripts]
+ixtli-train = "ixtli.train.ixtli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ixtli"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Outputs of a run live under the output root, never in the repository.
+*.pt
+*.npz
+*.png
+
+# Files written by examples/quickstart.ipynb.
+ixtli_demo/

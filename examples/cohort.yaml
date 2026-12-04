@@ -1,0 +1,27 @@
+# An example cohort file: TCGA-BRCA estrogen receptor status, ER- (0) against ER+ (1).
+#
+# labels.csv and splits/ next to this file are short excerpts that show the format: twelve
+# slides of the cohort and one fold. The paper uses 1,049 slides of 990 patients and ten folds
+# grouped by patient, kept with the experiments of the paper (ixtli-experiments,
+# cohorts/tcga_brca_er/).
+#
+# Paths may use environment variables, written ${NAME}; relative paths are relative to this
+# file; per-slide paths contain the placeholder {slide_id}.
+
+name: tcga_brca_er            # short name, used for the output directories
+classes: [ER-, ER+]           # class names; the label column indexes this list
+labels: labels.csv            # slide_id, label, case_id (the patient)
+splits: splits                # splits_{k}.csv, each with the columns train, val and test
+folds: 1                      # number of split files; the paper has 10
+
+features:
+  # One HDF5 file per slide: the tile features under `key` [N, dim] and the level-0
+  # coordinates of the tiles' top-left corners under `coords` [N, 2] (as written by TRIDENT).
+  path: ${IXTLI_DATA}/tcga_brca/features_conch_v15/{slide_id}.h5
+  key: features
+  dim: 768                    # CONCH v1.5
+
+slides:
+  # The source of each slide's thumbnail: a whole-slide image read with OpenSlide. A cohort
+  # stored as images gives `thumbnail` or `image` instead (see the synthetic cohort).
+  wsi: ${IXTLI_DATA}/tcga_brca/slides/{slide_id}.svs
