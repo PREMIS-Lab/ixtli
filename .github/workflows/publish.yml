@@ -1,0 +1,49 @@
+# Publishes ixtli to PyPI when a GitHub release is published. The release's tag must be the
+# version in src/ixtli/__init__.py with a v in front (v0.1.0). PyPI trusts this workflow through
+# a trusted publisher (pypi.org, project ixtli: owner PREMIS-Lab, repository ixtli, workflow
+# publish.yml, environment pypi), so no token is stored.
+name: publish
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: python -m pip install build twine
+      - run: python -m build
+      - run: python -m twine check --strict dist/*
+      - name: The tag is the version
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: test -f "dist/ixtli-${TAG#v}-py3-none-any.whl"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: dist
+          path: dist/
+
+  pypi:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/ixtli
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1

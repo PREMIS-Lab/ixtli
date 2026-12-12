@@ -275,7 +275,8 @@ def test_inputs_that_do_not_fit(run, slide):
 
 def test_without_trident(run, slide, monkeypatch):
     no_trident(monkeypatch)
-    with pytest.raises(predict.TridentMissing, match=r'ixtli\[predict\]'):
+    with pytest.raises(predict.TridentMissing,
+                       match=r'pip install "trident @ git\+https://github\.com/mahmoodlab/TRIDENT\.git@'):
         predict.tissue_grid(slide.path)
     with pytest.raises(SystemExit, match='ixtli-predict: this needs TRIDENT'):
         predict.main(['--wsi', slide.path, '--run', run, '--device', 'cpu'])

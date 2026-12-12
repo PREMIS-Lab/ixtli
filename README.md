@@ -32,7 +32,7 @@ built on this library in a separate repository, `ixtli-experiments`.
 `ixtli-predict` classifies one whole-slide image with a trained run, from the slide file alone:
 
 ```bash
-pip install "ixtli[predict] @ git+https://github.com/PREMIS-Lab/ixtli"   # in a clone: pip install -e ".[predict]"
+pip install ixtli "trident @ git+https://github.com/mahmoodlab/TRIDENT.git@27f724762550092f4812fb788d0d671f979ac481"
 ixtli-predict --wsi SLIDE.svs --run RUN_DIR --fold 0 --classes ER- ER+ --out SLIDE.json
 ```
 
@@ -65,15 +65,23 @@ result.probabilities          # {'ER-': ..., 'ER+': ...}
 result.coords, result.times   # the chosen tiles (level-0 x, y) and the seconds of each step
 ```
 
-TRIDENT needs Python 3.12 or earlier and is under its own license (CC BY-NC-ND 4.0). The
-encoders' weights come from the Hugging Face Hub; CONCH v1.5 and H-optimus-0 are gated: request
-access on their pages, then `hf auth login` or set `HF_TOKEN`. The weights are stored under
-`HF_HOME`, the segmenter's under `TRIDENT_HOME` and `TORCH_HOME`. A GPU is used when there is
-one (`--device`).
+TRIDENT is not on PyPI (the PyPI package named `trident` is another project), so it is
+installed from its repository, at the commit `ixtli-predict` was checked with; in a clone,
+`pip install -e . --group predict` installs both. TRIDENT needs Python 3.12 or earlier and is
+under its own license (CC BY-NC-ND 4.0). The encoders' weights come from the Hugging Face Hub; CONCH
+v1.5 and H-optimus-0 are gated: request access on their pages, then `hf auth login` or set
+`HF_TOKEN`. The weights are stored under `HF_HOME`, the segmenter's under `TRIDENT_HOME` and
+`TORCH_HOME`. A GPU is used when there is one (`--device`).
 
 ## Install
 
-Python 3.11 or later, with pip:
+Python 3.11 or later, from PyPI:
+
+```bash
+pip install ixtli
+```
+
+From a clone of this repository, with the tests:
 
 ```bash
 python -m venv .venv

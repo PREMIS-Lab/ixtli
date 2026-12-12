@@ -26,9 +26,11 @@ From Python::
     result = predict_wsi('SLIDE.svs', 'RUN_DIR', fold=0, classes=['ER-', 'ER+'])
     result.probabilities        # {'ER-': ..., 'ER+': ...}
 
-Needs TRIDENT, which the extra ``predict`` of ixtli installs
-(``pip install "ixtli[predict] @ git+https://github.com/PREMIS-Lab/ixtli"``, or
-``pip install -e ".[predict]"`` in a clone), and the encoder's weights from the Hugging Face
+Needs TRIDENT, which is not on PyPI and is installed apart, at the commit this was checked with::
+
+    pip install "trident @ git+https://github.com/mahmoodlab/TRIDENT.git@27f724762550092f4812fb788d0d671f979ac481"
+
+(``pip install --group predict`` in a clone), and the encoder's weights from the Hugging Face
 Hub: CONCH v1.5 and H-optimus-0 are gated, so request access on the Hub, then log in
 (``hf auth login``) or set ``HF_TOKEN``. The encoders' weights are stored under ``HF_HOME``,
 the segmenter's under ``TRIDENT_HOME`` and ``TORCH_HOME``.
@@ -56,8 +58,9 @@ DEFAULT_ENCODER = 'conch_v15'
 # TRIDENT's settings of the tile grid of the paper's preprocessing.
 SEGMENTER, SEGMENTATION_MAG = 'hest', 10
 TILE_MAG, TILE_SIZE = 20, 256
-INSTALL = ('pip install git+https://github.com/mahmoodlab/TRIDENT.git, or install ixtli with its '
-           'extra ixtli[predict]')
+TRIDENT = ('trident @ git+https://github.com/mahmoodlab/TRIDENT.git'
+           '@27f724762550092f4812fb788d0d671f979ac481')
+INSTALL = f'pip install "{TRIDENT}"'
 # The times of a prediction, in seconds, in the order of the steps.
 TIMES = (('load_run', 'loading the run'), ('load_encoder', 'loading the encoder'),
          ('load_segmenter', 'loading the segmenter'), ('segmentation', 'tissue segmentation'),

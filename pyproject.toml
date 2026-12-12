@@ -1,35 +1,42 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
 name = "ixtli"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Whole-slide image classification from a few tiles chosen on the thumbnail: a U-Net selector and an attention-MIL head trained together."
 readme = "README.md"
 requires-python = ">=3.11"
-license = { file = "LICENSE" }
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 authors = [
     { name = "Dagoberto Pulido Arias", email = "dpulido@mgh.harvard.edu" },
 ]
 keywords = ["computational-pathology", "whole-slide-imaging", "multiple-instance-learning", "tile-selection"]
 classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Topic :: Scientific/Engineering :: Image Processing",
     "Topic :: Scientific/Engineering :: Medical Science Apps.",
 ]
 dependencies = [
-    "h5py>=3.15.1",
-    "numpy>=2.4.1",
-    "openslide-bin",
-    "openslide-python>=1.4.3",
-    "pandas>=3.0.0",
-    "pillow>=12.1.0",
-    "pyyaml>=6.0.3",
-    "scikit-learn>=1.8.0",
-    "torch>=2.10.0",
-    "torchvision>=0.25.0",
-    "tqdm>=4.67.1",
+    "h5py>=3.10",
+    "numpy>=1.26",
+    "openslide-bin>=4.0.0.2",
+    "openslide-python>=1.4",
+    "pandas>=2.1",
+    "pillow>=10.1",
+    "pyyaml>=6.0.1",
+    "scikit-learn>=1.3",
+    "torch>=2.2",
+    "torchvision>=0.17",
+    "tqdm>=4.66",
 ]
 
 [project.optional-dependencies]
@@ -40,19 +47,29 @@ examples = [
     "matplotlib>=3.8",
     "notebook>=7.0",
 ]
-# ixtli-predict: TRIDENT lays the tile grid and provides the patch encoders. It is not on PyPI
-# (the PyPI package named trident is another project); this is the commit ixtli-predict was
-# checked with.
-predict = [
-    "trident @ git+https://github.com/mahmoodlab/TRIDENT.git@27f724762550092f4812fb788d0d671f979ac481",
-]
+
+[project.urls]
+Source = "https://github.com/PREMIS-Lab/ixtli"
+Issues = "https://github.com/PREMIS-Lab/ixtli/issues"
 
 [project.scripts]
 ixtli-train = "ixtli.train.ixtli:main"
 ixtli-predict = "ixtli.predict:main"
 
-[tool.hatch.metadata]
-allow-direct-references = true
+# ixtli-predict: TRIDENT lays the tile grid and provides the patch encoders. It is not on PyPI
+# (the PyPI package named trident is another project), and PyPI takes no dependency on a git
+# URL, so it is installed apart; this is the commit ixtli-predict was checked with. In a clone:
+# pip install --group predict (pip 25.1 or later) or uv sync --group predict.
+[dependency-groups]
+predict = [
+    "trident @ git+https://github.com/mahmoodlab/TRIDENT.git@27f724762550092f4812fb788d0d671f979ac481",
+]
+
+[tool.hatch.version]
+path = "src/ixtli/__init__.py"
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "tests", "examples", "docs", "README.md", "LICENSE"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/ixtli"]
