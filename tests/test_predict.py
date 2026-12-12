@@ -196,6 +196,28 @@ def test_check_against_a_feature_file(run, slide):
     assert 'OK' in predict.summary(result)
 
 
+def test_a_trident_encoder_loaded_once(run, slide, monkeypatch):
+    """trident_encoder applies a TRIDENT patch encoder with its own transforms, in float32 on the
+    CPU; built once and given to predict_wsi, it is recorded by its name."""
+    class Encoder(torch.nn.Module):
+        precision = torch.float16
+
+        def eval_transforms(self, image):
+            return torch.from_numpy(np.asarray(image, dtype=np.float32) / 255).permute(2, 0, 1)
+
+        def forward(self, x):
+            assert x.dtype == torch.float32
+            return x.mean((2, 3)) @ PROJECTION
+
+    load = types.ModuleType('trident.patch_encoder_models.load')
+    load.encoder_factory = lambda name: Encoder()
+    monkeypatch.setitem(sys.modules, 'trident.patch_encoder_models.load', load)
+    encoder = predict.trident_encoder('hoptimus0', 'cpu')
+    result = predict.predict_wsi(slide.path, run, k=K, encoder=encoder, device='cpu', seed=0,
+                                 coords=slide.h5, check=slide.h5)
+    assert result.settings['encoder'] == 'hoptimus0' and result.check['ok']
+
+
 def test_grid_from_trident_with_the_papers_settings(run, slide, fake_trident):
     result = predict.predict_wsi(slide.path, run, k=K, encoder=colour_encoder, device='cpu', seed=0)
     assert fake_trident['segmenter'] == 'hest'

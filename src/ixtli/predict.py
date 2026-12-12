@@ -98,6 +98,7 @@ def trident_encoder(name=DEFAULT_ENCODER, device='cpu'):
                                                     enabled=precision != torch.float32):
             return model(x).float()
 
+    encode.__name__ = name
     return encode
 
 
