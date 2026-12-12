@@ -27,6 +27,48 @@ The experiments of the paper (the competitor methods, the evaluation over tile b
 the baselines on every tile, the cost, the statistics, the figures and the tables) are
 built on this library in a separate repository, `ixtli-experiments`.
 
+## Predict a slide
+
+`ixtli-predict` classifies one whole-slide image with a trained run, from the slide file alone:
+
+```bash
+pip install "ixtli[predict] @ git+https://github.com/PREMIS-Lab/ixtli"   # in a clone: pip install -e ".[predict]"
+ixtli-predict --wsi SLIDE.svs --run RUN_DIR --fold 0 --classes ER- ER+ --out SLIDE.json
+```
+
+`RUN_DIR` is a run directory written by `ixtli-train` (`run.yaml` and `checkpoints/`). The size
+of the features and the number of classes are read from its checkpoint, so no cohort file is
+needed. The command
+
+1. segments the tissue and lays the tile grid with TRIDENT, with the settings of the paper's
+   preprocessing (its `hest` segmenter at 10x, then the 256 px tiles at 20x that touch the
+   tissue), in a temporary directory that it removes;
+2. scores every tile on the thumbnail with the run's selector and draws k of them (`--k`,
+   256 by default);
+3. reads only these k tiles from the slide, encodes them with the TRIDENT patch encoder of the
+   run's features (`--encoder`: `conch_v15`, the paper's, by default; `hoptimus0`; ...) and
+   classifies them with the run's head.
+
+The features of the whole slide are never extracted. The command prints the class
+probabilities and the time of each step; `--out` also writes them, with the coordinates of the
+chosen tiles, to a JSON file. The draw is random, as in training; `--seed` makes it
+reproducible. `--coords` takes TRIDENT's tile coordinates of the slide in place of the
+segmentation. `ixtli-predict --help` lists the other options. The same from Python:
+
+```python
+from ixtli.predict import predict_wsi
+
+result = predict_wsi('SLIDE.svs', 'RUN_DIR', fold=0, classes=['ER-', 'ER+'], seed=0)
+result.probabilities          # {'ER-': ..., 'ER+': ...}
+result.coords, result.times   # the chosen tiles (level-0 x, y) and the seconds of each step
+```
+
+TRIDENT needs Python 3.12 or earlier and is under its own license (CC BY-NC-ND 4.0). The
+encoders' weights come from the Hugging Face Hub; CONCH v1.5 and H-optimus-0 are gated: request
+access on their pages, then `hf auth login` or set `HF_TOKEN`. The weights are stored under
+`HF_HOME`, the segmenter's under `TRIDENT_HOME` and `TORCH_HOME`. A GPU is used when there is
+one (`--device`).
+
 ## Install
 
 Python 3.11 or later, with pip:
@@ -132,9 +174,11 @@ result.probabilities, result.tiles
 
 The tiles reach the encoder as TRIDENT's patcher reads them (256 px at 20x); the encoder must
 then prepare them as the run's features were prepared, since another preparation gives other
-features without any error. `examples/infer_slide.py` builds the encoder from TRIDENT's CONCH
-v1.5, and its `--check` compares the features and the prediction with a TRIDENT feature file of
-the slide. Training still reads the features of every tile.
+features without any error. `ixtli-predict` (`ixtli.predict`, above) builds the encoder from a
+TRIDENT patch encoder with its own transforms and precision, and its `--check` compares the
+features and the prediction with a TRIDENT feature file of the slide; `examples/infer_slide.py`
+runs it on a slide of a cohort, with the cohort's class names. Training still reads the
+features of every tile.
 
 ## Layout
 
@@ -143,6 +187,7 @@ src/ixtli/
   config.py              cohort files and output locations
   selection.py           Gumbel top-k, soft top-k, sampling without replacement
   inference.py           a trained run: selector scores, the draw of k tiles, the prediction
+  predict.py             one slide from its file: TRIDENT's tile grid, k tiles encoded (ixtli-predict)
   metrics.py             slide-level metrics
   data/                  labels and folds; thumbnails, coordinates and feature bags
   models/                selector U-Nets; attention-MIL heads (gated ABMIL, CLAM-SB, CLAM-MB,

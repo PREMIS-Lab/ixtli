@@ -49,7 +49,10 @@ the coordinates must be in the level-0 pixels of the image the thumbnail is read
 The paper uses tiles of 256 x 256 px at 20x without overlap and CONCH v1.5 features
 (768-d), extracted with TRIDENT. TRIDENT reads the magnification from the slide's metadata
 and sizes the level-0 tile so that every tile covers the tissue of a 256 px tile at 20x; its
-feature files hold `features` and `coords` as above.
+feature files hold `features` and `coords` as above. To classify a new slide, `ixtli-predict`
+lays the same tile grid itself, with TRIDENT's `hest` tissue segmentation at 10x and the 256 px
+tiles at 20x that touch the tissue, and encodes only the tiles it chooses (README, "Predict a
+slide").
 
 The cohorts of the paper, their sources and the scripts that prepare their inputs are
 documented in the experiments repository (`ixtli-experiments`, `docs/data.md`).
