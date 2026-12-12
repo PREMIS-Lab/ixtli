@@ -2,7 +2,8 @@
 k tiles are chosen and the head classifies their features.
 
 The features of every tile are read from the cohort's feature file and the chosen rows are
-taken; examples/infer_slide.py instead reads and encodes only the chosen tiles from the slide.
+taken; ``ixtli-predict`` (and examples/infer_slide.py) instead reads and encodes only the chosen
+tiles from the slide.
 
 Usage::
 

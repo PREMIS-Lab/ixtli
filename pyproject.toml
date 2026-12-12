@@ -40,9 +40,19 @@ examples = [
     "matplotlib>=3.8",
     "notebook>=7.0",
 ]
+# ixtli-predict: TRIDENT lays the tile grid and provides the patch encoders. It is not on PyPI
+# (the PyPI package named trident is another project); this is the commit ixtli-predict was
+# checked with.
+predict = [
+    "trident @ git+https://github.com/mahmoodlab/TRIDENT.git@27f724762550092f4812fb788d0d671f979ac481",
+]
 
 [project.scripts]
 ixtli-train = "ixtli.train.ixtli:main"
+ixtli-predict = "ixtli.predict:main"
+
+[tool.hatch.metadata]
+allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/ixtli"]
