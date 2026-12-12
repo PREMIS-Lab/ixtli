@@ -3,26 +3,25 @@ only k tiles: ``ixtli-predict`` (``ixtli.predict``) with the run found by its na
 output root and the class names of the cohort file.
 
 The selector scores the tiles on the slide's thumbnail, k tiles are chosen, and only those are
-read from the slide and encoded, by a TRIDENT patch encoder (CONCH v1.5 by default, the encoder
-of the paper's features). Every option of ``ixtli-predict`` applies (``ixtli-predict --help``):
-without ``--coords`` TRIDENT segments the tissue and lays the tile grid as the paper's
-preprocessing did; with it, the candidate tiles are TRIDENT's tile coordinates of the slide,
-the file of its patching step, ``<job_dir>/20x_256px_0px_overlap/patches/<slide>_patches.h5``,
-or a feature file of the slide. The draw is seeded with 0 unless ``--seed`` is given.
+read from the slide and encoded (CONCH v1.5 by default, the encoder of the paper's features).
+Every option of ``ixtli-predict`` applies (``ixtli-predict --help``): without ``--coords`` the
+tissue is segmented and the tile grid laid as the paper's preprocessing did; with it, the
+candidate tiles are the coordinates of a file of the slide, TRIDENT's
+``<job_dir>/20x_256px_0px_overlap/patches/<slide>_patches.h5`` or a feature file. The draw is
+seeded with 0 unless ``--seed`` is given.
 
 The encoder must prepare the tiles as the features of the run were prepared. A different
 preparation (another size, another normalization) gives other features without any error:
 ``--check`` compares, on the chosen tiles, the encoder's features and the prediction with those
-of a feature file of the slide written by TRIDENT (its dataset named as in the cohort file).
+of a feature file of the slide (its dataset named as in the cohort file).
 
-Needs TRIDENT (the extra ``predict`` of ixtli) and access on the Hugging Face Hub to the
-encoder's weights (CONCH v1.5 is gated).
+Needs access on the Hugging Face Hub to the encoder's weights (CONCH v1.5 is gated).
 
 Usage::
 
     python examples/infer_slide.py --cohort cohort.yaml --run ixtli_temp05_seed32 --fold 0 \\
         --wsi slides/SLIDE.svs --k 256 --device cuda
-    # on TRIDENT's tile coordinates of the slide, checked against its features
+    # on the tile coordinates of the slide's TRIDENT job, checked against its features
     python examples/infer_slide.py ... --coords job/20x_256px_0px_overlap/patches/SLIDE_patches.h5 \\
         --check job/20x_256px_0px_overlap/features_conch_v15/SLIDE.h5
 """

@@ -30,15 +30,15 @@ thumbnail, chooses k tiles, reads only those tiles from the slide and encodes th
 
     from ixtli.data.slides import read_tile_grid
 
-    coords, grid = read_tile_grid('patches/slide.h5')   # TRIDENT's tile coordinates
+    coords, grid = read_tile_grid('features/slide.h5')   # the tile coordinates of a feature file
     result = inference.predict_slide('slide.svs', coords, grid, encoder, unet, head, settings,
                                      k=256, rng=np.random.default_rng(0))
     result.probabilities
 
 The encoder must prepare the tiles as they were prepared for the features the run was trained
-on (for TRIDENT's features, the encoder's own transforms and precision); a different
-preparation gives other features without any error. ``ixtli-predict`` (:mod:`ixtli.predict`)
-does all of it from the slide file alone: TRIDENT lays the tile grid and its patch encoder
+on (:func:`ixtli.encoders.load_encoder` gives the paper's encoders); a different preparation
+gives other features without any error. ``ixtli-predict`` (:mod:`ixtli.predict`) does all of it
+from the slide file alone: :mod:`ixtli.tissue` lays the tile grid and :mod:`ixtli.encoders`
 encodes the chosen tiles.
 """
 import os
@@ -266,7 +266,8 @@ def predict_slide(slide, coords, grid, encoder, unet, head, settings, k=256, rng
         Path of the whole-slide image, or the slide opened with OpenSlide.
     coords : ndarray, shape (N, 2)
         Level-0 ``(x, y)`` of the candidate tiles' top-left corners, as the run was trained
-        with (TRIDENT's tile coordinates; see :func:`ixtli.data.slides.read_tile_grid`).
+        with (:func:`ixtli.tissue.tissue_grid`, or a file read by
+        :func:`ixtli.data.slides.read_tile_grid`).
     grid : ixtli.data.slides.TileGrid
         The size of the tiles.
     encoder : callable
