@@ -113,6 +113,7 @@ def tissue_grid(wsi, device='cpu', workers=0, mpp=None):
     TRIDENT segments the tissue with its ``hest`` model at 10x (``segment_tissue``) and keeps
     the 256 px tiles at 20x, without overlap, that touch the tissue (``extract_tissue_coords``
     with ``min_tissue_proportion=0``). Its files go to a temporary directory, removed afterwards.
+    The tiles are listed column by column (by x, then y), the order of the paper's files.
 
     Parameters
     ----------
@@ -153,6 +154,10 @@ def tissue_grid(wsi, device='cpu', workers=0, mpp=None):
             path = slide.extract_tissue_coords(target_mag=TILE_MAG, patch_size=TILE_SIZE,
                                                save_coords=job, overlap=0, min_tissue_proportion=0.0)
             coords, grid = read_tile_grid(path)
+            # TRIDENT now lists the tiles row by row; the paper's files, from an earlier TRIDENT,
+            # column by column. In their order, a seed draws the same tiles as on these files.
+            coords = coords.reshape(-1, 2)
+            coords = coords[np.lexsort((coords[:, 1], coords[:, 0]))]
             times['grid'] = time.perf_counter() - start
         finally:
             slide.release()

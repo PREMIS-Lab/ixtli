@@ -53,7 +53,9 @@ The features of the whole slide are never extracted. The command prints the clas
 probabilities and the time of each step; `--out` also writes them, with the coordinates of the
 chosen tiles, to a JSON file. The draw is random, as in training; `--seed` makes it
 reproducible. `--coords` takes TRIDENT's tile coordinates of the slide in place of the
-segmentation. `ixtli-predict --help` lists the other options. The same from Python:
+segmentation. The grid lists the tiles in the order of the paper's coordinate files (column by
+column), so with a seed the same tiles are drawn as on those files. `ixtli-predict --help`
+lists the other options. The same from Python:
 
 ```python
 from ixtli.predict import predict_wsi

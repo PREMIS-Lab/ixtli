@@ -55,6 +55,7 @@ def slide(tmp_path, monkeypatch):
     rng = np.random.default_rng(0)
     cells = rng.choice(16 * 12, N, replace=False)
     coords = np.stack([cells % 16, cells // 16], 1) * 512
+    coords = coords[np.lexsort((coords[:, 1], coords[:, 0]))]     # column by column, as the paper's files
     fake = FakeSlide((8192, 6144), (1, 4, 16), coords)
     monkeypatch.setattr(inference.openslide, 'OpenSlide', lambda path: fake)
     path = tmp_path / 'slide.svs'
@@ -69,10 +70,11 @@ def slide(tmp_path, monkeypatch):
 
 
 class TridentSlide:
-    """TRIDENT's WSI as ixtli-predict uses it; it records the calls and lays ``coords``."""
+    """TRIDENT's WSI as ixtli-predict uses it; it records the calls and lays ``coords`` row by
+    row, as TRIDENT now does."""
 
     def __init__(self, calls, coords):
-        self.calls, self.coords = calls, coords
+        self.calls, self.coords = calls, coords[np.lexsort((coords[:, 0], coords[:, 1]))]
 
     def segment_tissue(self, **kwargs):
         self.calls['segment_tissue'] = kwargs
@@ -208,6 +210,16 @@ def test_grid_from_trident_with_the_papers_settings(run, slide, fake_trident):
     assert fake_trident['released'] and not os.path.exists(job), 'the job directory is removed'
     assert result.n_tiles == N and len(slide.fake.reads) == K and result.settings['coords'] == 'trident'
     assert {'load_segmenter', 'segmentation', 'grid'} <= set(result.times)
+
+
+def test_the_grid_laid_has_the_order_of_the_papers_files(run, slide, fake_trident):
+    """TRIDENT lists the tiles row by row, the paper's files column by column: the grid laid
+    takes the files' order, so that a seed draws the same tiles with or without --coords."""
+    assert np.array_equal(predict.tissue_grid(slide.path)[0], slide.coords)
+    laid = predict.predict_wsi(slide.path, run, k=K, encoder=colour_encoder, device='cpu', seed=5)
+    given = predict.predict_wsi(slide.path, run, k=K, encoder=colour_encoder, device='cpu', seed=5,
+                                coords=slide.h5)
+    assert np.array_equal(laid.coords, given.coords) and laid.probabilities == given.probabilities
 
 
 def test_command(run, slide, fake_trident, monkeypatch, capsys, tmp_path):
