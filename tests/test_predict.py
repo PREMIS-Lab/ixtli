@@ -1,5 +1,6 @@
 """ixtli-predict: one slide classified from its file and a run directory, without a cohort file.
-TRIDENT is replaced by fakes, and the slide by an OpenSlide-like pyramid."""
+The tissue grid and the encoder are replaced by fakes, and the slide by an OpenSlide-like
+pyramid."""
 import json
 import os
 import runpy
@@ -16,6 +17,7 @@ from PIL import Image
 
 from ixtli import inference, predict
 from ixtli.data.slides import TileGrid
+from ixtli.encoders import Encoder, WeightsUnavailable
 from ixtli.data.synthetic import make_cohort
 from ixtli.models.heads import build_ixtli_head
 from ixtli.models.unet import build_unet
@@ -69,63 +71,27 @@ def slide(tmp_path, monkeypatch):
     return types.SimpleNamespace(path=str(path), h5=str(h5), fake=fake, coords=coords)
 
 
-class TridentSlide:
-    """TRIDENT's WSI as ixtli-predict uses it; it records the calls and lays ``coords`` row by
-    row, as TRIDENT now does."""
-
-    def __init__(self, calls, coords):
-        self.calls, self.coords = calls, coords[np.lexsort((coords[:, 0], coords[:, 1]))]
-
-    def segment_tissue(self, **kwargs):
-        self.calls['segment_tissue'] = kwargs
-
-    def extract_tissue_coords(self, **kwargs):
-        self.calls['extract_tissue_coords'] = kwargs
-        path = os.path.join(kwargs['save_coords'], 'patches', 'slide_patches.h5')
-        os.makedirs(os.path.dirname(path))
-        with h5py.File(path, 'w') as f:
-            f['coords'] = self.coords
-            f['coords'].attrs.update({'patch_size': 256, 'patch_size_level0': 512})
-        return path
-
-    def release(self):
-        self.calls['released'] = True
-
-
 @pytest.fixture
-def fake_trident(monkeypatch, slide):
-    """TRIDENT's loader and segmenter, recording how they are called."""
+def fake_grid(monkeypatch, slide):
+    """ixtli.tissue.tissue_grid, recording how it is called, laying the slide's tiles."""
     calls = {}
 
-    def load_wsi(path, **kwargs):
-        calls['load_wsi'] = (path, kwargs)
-        return TridentSlide(calls, slide.coords)
+    def tissue_grid(wsi, device, segmenter, magnification, patch_size, mpp, times):
+        calls.update(wsi=wsi, device=device, segmenter=segmenter, magnification=magnification,
+                     patch_size=patch_size, mpp=mpp)
+        times.update(load_segmenter=0.0, segmentation=0.0, grid=0.0)
+        return slide.coords, TileGrid(256, 2.0)
 
-    def segmentation_model_factory(name):
-        calls['segmenter'] = name
-        return object()
-
-    package = types.ModuleType('trident')
-    package.load_wsi = load_wsi
-    segmentation = types.ModuleType('trident.segmentation_models')
-    segmentation.segmentation_model_factory = segmentation_model_factory
-    monkeypatch.setitem(sys.modules, 'trident', package)
-    monkeypatch.setitem(sys.modules, 'trident.segmentation_models', segmentation)
+    monkeypatch.setattr(predict, 'tissue_grid', tissue_grid)
     return calls
-
-
-def no_trident(monkeypatch):
-    monkeypatch.setitem(sys.modules, 'trident', None)
-    for name in [m for m in sys.modules if m.startswith('trident.')]:
-        monkeypatch.delitem(sys.modules, name)
 
 
 def test_arguments():
     parse = predict.build_parser().parse_args
     args = parse(['--wsi', 'slide.svs', '--run', 'run'])
     assert (args.fold, args.k, args.encoder, args.classes, args.device, args.seed, args.coords,
-            args.out, args.check, args.seg_workers) == (0, 256, 'conch_v15', None, None, None, None,
-                                                        None, None, 0)
+            args.out, args.check, args.mpp) == (0, 256, 'conch_v15', None, None, None, None,
+                                                None, None, None)
     args = parse(['--wsi', 'slide.svs', '--run', 'run', '--fold', '5', '--k', '64', '--encoder',
                   'hoptimus0', '--classes', 'ER-', 'ER+', '--device', 'cuda', '--seed', '32',
                   '--coords', 'slide.h5', '--out', 'slide.json'])
@@ -152,8 +118,7 @@ def test_feature_size_and_classes_from_a_clam_checkpoint():
         inference.state_shape({'fc.weight': torch.zeros(2, DIM)})
 
 
-def test_predict_from_coordinates(run, slide, monkeypatch, tmp_path):
-    no_trident(monkeypatch)
+def test_predict_from_coordinates(run, slide, tmp_path):
     out = tmp_path / 'out' / 'slide.json'
     result = predict.predict_wsi(slide.path, run, k=K, encoder=colour_encoder, classes=['neg', 'pos'],
                                  device='cpu', seed=3, coords=slide.h5, batch_size=3, out=str(out))
@@ -196,56 +161,44 @@ def test_check_against_a_feature_file(run, slide):
     assert 'OK' in predict.summary(result)
 
 
-def test_a_trident_encoder_loaded_once(run, slide, monkeypatch):
-    """trident_encoder applies a TRIDENT patch encoder with its own transforms, in float32 on the
-    CPU; built once and given to predict_wsi, it is recorded by its name."""
-    class Encoder(torch.nn.Module):
-        precision = torch.float16
-
-        def eval_transforms(self, image):
-            return torch.from_numpy(np.asarray(image, dtype=np.float32) / 255).permute(2, 0, 1)
-
+def test_an_encoder_loaded_once(run, slide):
+    """An ixtli Encoder, built once and given to predict_wsi, prepares the tiles with its own
+    transform, runs in float32 on the CPU and is recorded by its name."""
+    class Model(torch.nn.Module):
         def forward(self, x):
             assert x.dtype == torch.float32
             return x.mean((2, 3)) @ PROJECTION
 
-    load = types.ModuleType('trident.patch_encoder_models.load')
-    load.encoder_factory = lambda name: Encoder()
-    monkeypatch.setitem(sys.modules, 'trident.patch_encoder_models.load', load)
-    encoder = predict.trident_encoder('hoptimus0', 'cpu')
+    def transform(image):
+        return torch.from_numpy(np.asarray(image, dtype=np.float32) / 255).permute(2, 0, 1)
+
+    encoder = Encoder('hoptimus0', Model(), transform, DIM, device='cpu')
     result = predict.predict_wsi(slide.path, run, k=K, encoder=encoder, device='cpu', seed=0,
                                  coords=slide.h5, check=slide.h5)
     assert result.settings['encoder'] == 'hoptimus0' and result.check['ok']
 
 
-def test_grid_from_trident_with_the_papers_settings(run, slide, fake_trident):
-    result = predict.predict_wsi(slide.path, run, k=K, encoder=colour_encoder, device='cpu', seed=0)
-    assert fake_trident['segmenter'] == 'hest'
-    assert fake_trident['load_wsi'] == (slide.path, {'reader_type': 'openslide', 'lazy_init': False,
-                                                     'mpp': None})
-    job = fake_trident['extract_tissue_coords']['save_coords']
-    segmentation = fake_trident['segment_tissue']
-    assert (segmentation['target_mag'], segmentation['job_dir'], segmentation['device'],
-            segmentation['num_workers']) == (10, job, 'cpu', 0)
-    assert fake_trident['extract_tissue_coords'] == {'target_mag': 20, 'patch_size': 256, 'save_coords': job,
-                                                     'overlap': 0, 'min_tissue_proportion': 0.0}
-    assert fake_trident['released'] and not os.path.exists(job), 'the job directory is removed'
-    assert result.n_tiles == N and len(slide.fake.reads) == K and result.settings['coords'] == 'trident'
+def test_grid_laid_with_the_papers_settings(run, slide, fake_grid):
+    result = predict.predict_wsi(slide.path, run, k=K, encoder=colour_encoder, device='cpu', seed=0,
+                                 mpp=0.25)
+    assert fake_grid == {'wsi': slide.path, 'device': 'cpu', 'segmenter': None, 'magnification': 20,
+                         'patch_size': 256, 'mpp': 0.25}
+    assert result.n_tiles == N and len(slide.fake.reads) == K and result.settings['coords'] == 'segmentation'
     assert {'load_segmenter', 'segmentation', 'grid'} <= set(result.times)
 
 
-def test_the_grid_laid_has_the_order_of_the_papers_files(run, slide, fake_trident):
-    """TRIDENT lists the tiles row by row, the paper's files column by column: the grid laid
-    takes the files' order, so that a seed draws the same tiles with or without --coords."""
-    assert np.array_equal(predict.tissue_grid(slide.path)[0], slide.coords)
+def test_the_grid_laid_and_the_files_draw_the_same_tiles(run, slide, fake_grid):
+    """The grid is laid column by column, the order of the paper's files: a seed draws the same
+    tiles with or without --coords."""
     laid = predict.predict_wsi(slide.path, run, k=K, encoder=colour_encoder, device='cpu', seed=5)
     given = predict.predict_wsi(slide.path, run, k=K, encoder=colour_encoder, device='cpu', seed=5,
                                 coords=slide.h5)
     assert np.array_equal(laid.coords, given.coords) and laid.probabilities == given.probabilities
 
 
-def test_command(run, slide, fake_trident, monkeypatch, capsys, tmp_path):
-    monkeypatch.setattr(predict, 'trident_encoder', lambda name, device: colour_encoder)
+def test_command(run, slide, fake_grid, monkeypatch, capsys, tmp_path):
+    loaded = []
+    monkeypatch.setattr(predict, 'load_encoder', lambda name, device: loaded.append(name) or colour_encoder)
     out = tmp_path / 'slide.json'
     predict.main(['--wsi', slide.path, '--run', run, '--k', str(K), '--classes', 'ER-', 'ER+',
                   '--seed', '32', '--device', 'cpu', '--out', str(out)])
@@ -254,7 +207,18 @@ def test_command(run, slide, fake_trident, monkeypatch, capsys, tmp_path):
                  'tile encoding', 'classification', f'{K} of {N} tiles'):
         assert text in printed
     saved = json.loads(out.read_text())
-    assert (saved['encoder'], saved['seed'], saved['coords']) == ('conch_v15', 32, 'trident')
+    assert loaded == ['conch_v15']
+    assert (saved['encoder'], saved['seed'], saved['coords']) == ('conch_v15', 32, 'segmentation')
+
+
+def test_command_errors_are_one_line(run, slide, monkeypatch):
+    def unavailable(name, device):
+        raise WeightsUnavailable('could not download pytorch_model_vision.bin')
+    monkeypatch.setattr(predict, 'load_encoder', unavailable)
+    with pytest.raises(SystemExit, match='ixtli-predict: could not download'):
+        predict.main(['--wsi', slide.path, '--run', run, '--device', 'cpu'])
+    with pytest.raises(SystemExit):
+        predict.main(['--wsi', slide.path, '--run', run, '--encoder', 'uni'])
 
 
 def test_inputs_that_do_not_fit(run, slide):
@@ -273,19 +237,11 @@ def test_inputs_that_do_not_fit(run, slide):
         call(run=os.path.dirname(slide.path))
 
 
-def test_without_trident(run, slide, monkeypatch):
-    no_trident(monkeypatch)
-    with pytest.raises(predict.TridentMissing,
-                       match=r'pip install "trident @ git\+https://github\.com/mahmoodlab/TRIDENT\.git@'):
-        predict.tissue_grid(slide.path)
-    with pytest.raises(SystemExit, match='ixtli-predict: this needs TRIDENT'):
-        predict.main(['--wsi', slide.path, '--run', run, '--device', 'cpu'])
-
-
-def test_importing_ixtli_does_not_need_trident():
+def test_ixtli_does_not_need_trident():
     src = os.path.dirname(os.path.dirname(predict.__file__))
     env = {**os.environ, 'PYTHONPATH': os.pathsep.join([src, os.environ.get('PYTHONPATH', '')])}
-    code = "import sys; sys.modules['trident'] = None; import ixtli, ixtli.inference, ixtli.predict"
+    code = ("import sys; sys.modules['trident'] = None; "
+            "import ixtli.inference, ixtli.predict, ixtli.extract, ixtli.encoders, ixtli.tissue")
     subprocess.run([sys.executable, '-c', code], check=True, env=env)
 
 
@@ -293,7 +249,7 @@ def test_example_script(slide, monkeypatch, tmp_path):
     """examples/infer_slide.py: the run by name under the output root, the classes of the cohort."""
     cohort = make_cohort(tmp_path / 'cohort')
     write_run(tmp_path / 'outputs' / 'synthetic' / 'ixtli_seed0')
-    monkeypatch.setattr(predict, 'trident_encoder', lambda name, device: colour_encoder)
+    monkeypatch.setattr(predict, 'load_encoder', lambda name, device: colour_encoder)
     script = runpy.run_path(os.path.join(EXAMPLES, 'infer_slide.py'))
     result = script['main'](['--cohort', cohort, '--output-root', str(tmp_path / 'outputs'), '--run',
                              'ixtli_seed0', '--wsi', slide.path, '--coords', slide.h5, '--k', str(K),
