@@ -37,10 +37,12 @@ thumbnail, chooses k tiles, reads only those tiles from the slide and encodes th
 
 The encoder must prepare the tiles as they were prepared for the features the run was trained
 on (for TRIDENT's features, the encoder's own transforms and precision); a different
-preparation gives other features without any error. ``examples/infer_slide.py`` builds the
-encoder from TRIDENT and checks it against a feature file.
+preparation gives other features without any error. ``ixtli-predict`` (:mod:`ixtli.predict`)
+does all of it from the slide file alone: TRIDENT lays the tile grid and its patch encoder
+encodes the chosen tiles.
 """
 import os
+import time
 from typing import NamedTuple
 
 import numpy as np
@@ -50,7 +52,7 @@ import yaml
 from ixtli import config
 from ixtli.data.slides import read_tiles, thumbnail_tensor, tile_cells, wsi_thumbnail
 from ixtli.models.heads import build_ixtli_head
-from ixtli.models.mil import load_state
+from ixtli.models.mil import from_clam_state_dict, load_state
 from ixtli.models.unet import build_unet
 from ixtli.selection import sample_without_replacement
 from ixtli.utils.openslide import openslide
@@ -83,8 +85,44 @@ def load_selector(run, fold, device='cpu'):
     return unet.to(device).eval()
 
 
-def load_head(run, fold, in_dim, n_classes, device='cpu'):
-    """The classification head of one fold of an ixtli run, in evaluation mode."""
+def state_shape(state):
+    """Feature size and number of classes of an ixtli head, from the shapes of its state dict
+    (any head of ``ixtli-train --head``, in this library's layout or in CLAM's).
+
+    Returns
+    -------
+    in_dim, n_classes : int
+    """
+    state = from_clam_state_dict(state.get('state_dict', state))
+    if 'project.0.weight' in state:                     # ABMIL, CLAM-SB, CLAM-MB, ACMIL
+        in_dim = state['project.0.weight'].shape[1]
+    elif 'instance_classifier.weight' in state:         # DSMIL
+        in_dim = state['instance_classifier.weight'].shape[1]
+    else:
+        raise ValueError('not the state of an ixtli head: no project.0.weight or instance_classifier.weight')
+    for key in ('classifier.weight', 'slide_classifier.weight', 'instance_classifier.weight'):
+        if key in state:
+            return int(in_dim), int(state[key].shape[0])
+    n_classes = sum(1 for key in state if key.startswith('bag_classifiers.') and key.endswith('.weight'))
+    if not n_classes:                                   # CLAM-MB has one bag classifier per class
+        raise ValueError('not the state of an ixtli head: no classifier')
+    return int(in_dim), n_classes
+
+
+def head_shape(run, fold):
+    """Feature size and number of classes of the head of one fold of an ixtli run, read from
+    its checkpoint; a run needs nothing else to classify a slide."""
+    path = os.path.join(run, 'checkpoints', f'head_fold_{fold}.pt')
+    return state_shape(torch.load(path, map_location='cpu', weights_only=True))
+
+
+def load_head(run, fold, in_dim=None, n_classes=None, device='cpu'):
+    """The classification head of one fold of an ixtli run, in evaluation mode; ``in_dim`` and
+    ``n_classes`` default to those of its checkpoint (:func:`head_shape`)."""
+    if in_dim is None or n_classes is None:
+        dim, classes = head_shape(run, fold)
+        in_dim = dim if in_dim is None else in_dim
+        n_classes = classes if n_classes is None else n_classes
     head = build_ixtli_head(in_dim, n_classes, read_run(run))
     return load_state(head, os.path.join(run, 'checkpoints', f'head_fold_{fold}.pt')).to(device).eval()
 
@@ -171,24 +209,36 @@ def choose_tiles(settings, k, rng, scores=None, n=None):
 
 
 @torch.no_grad()
-def encode_tiles(slide, coords, grid, encoder, batch_size=64, device='cpu'):
+def encode_tiles(slide, coords, grid, encoder, batch_size=64, device='cpu', times=None):
     """Features of the tiles at ``coords``, read with :func:`ixtli.data.slides.read_tiles` in
     batches of ``batch_size`` and given to ``encoder``; a float32 tensor [N, dim] on ``device``.
+
+    ``times``, a dict, receives the seconds spent reading the tiles (``read``) and the rest of
+    the step, the encoder (``encode``).
 
     Raises
     ------
     ValueError
         If the encoder does not return one feature vector per tile.
     """
-    out = []
-    for start in range(0, len(coords), batch_size):
-        images = read_tiles(slide, coords[start:start + batch_size], grid)
+    out, read = [], 0.0
+    start = time.perf_counter()
+    for first in range(0, len(coords), batch_size):
+        t = time.perf_counter()
+        images = read_tiles(slide, coords[first:first + batch_size], grid)
+        read += time.perf_counter() - t
         feats = torch.as_tensor(encoder(images))
         if feats.ndim != 2 or feats.shape[0] != len(images):
             raise ValueError(f'the encoder returned features of shape {tuple(feats.shape)} for '
                              f'{len(images)} tiles; expected ({len(images)}, dim)')
         out.append(feats.float().to(device))
-    return torch.cat(out)
+    features = torch.cat(out)
+    if features.is_cuda:
+        torch.cuda.synchronize(features.device)
+    if times is not None:
+        times['read'] = read
+        times['encode'] = time.perf_counter() - start - read
+    return features
 
 
 class SlidePrediction(NamedTuple):
@@ -201,7 +251,7 @@ class SlidePrediction(NamedTuple):
 
 @torch.no_grad()
 def predict_slide(slide, coords, grid, encoder, unet, head, settings, k=256, rng=None,
-                  batch_size=64, device='cpu'):
+                  batch_size=64, device='cpu', times=None):
     """Classify a whole-slide image from its thumbnail and k of its tiles, reading and encoding
     only those k tiles.
 
@@ -231,6 +281,9 @@ def predict_slide(slide, coords, grid, encoder, unet, head, settings, k=256, rng
         For the draw; None draws from fresh entropy.
     batch_size : int
         Tiles given to the encoder at once.
+    times : dict or None
+        Receives the seconds of each step: ``selection`` (the thumbnail, the selector and the
+        draw), ``read`` and ``encode`` (the chosen tiles) and ``classification``.
 
     Returns
     -------
@@ -238,10 +291,12 @@ def predict_slide(slide, coords, grid, encoder, unet, head, settings, k=256, rng
     """
     rng = np.random.default_rng() if rng is None else rng
     coords = np.asarray(coords)
+    times = {} if times is None else times
     own = isinstance(slide, (str, os.PathLike))
     if own:
         slide = openslide.OpenSlide(slide)
     try:
+        start = time.perf_counter()
         if unet is None:
             tiles = choose_tiles(settings, k, rng, n=len(coords))
         else:
@@ -249,8 +304,12 @@ def predict_slide(slide, coords, grid, encoder, unet, head, settings, k=256, rng
             scores = selector_scores(unet, thumb, coords, level0, settings['grid_size'], device)
             tiles = choose_tiles(settings, k, rng, scores)
         tiles = np.sort(tiles)
-        features = encode_tiles(slide, coords[tiles], grid, encoder, batch_size, device)
+        times['selection'] = time.perf_counter() - start
+        features = encode_tiles(slide, coords[tiles], grid, encoder, batch_size, device, times)
     finally:
         if own:
             slide.close()
-    return SlidePrediction(predict(head, features), tiles, features)
+    start = time.perf_counter()
+    probabilities = predict(head, features)
+    times['classification'] = time.perf_counter() - start
+    return SlidePrediction(probabilities, tiles, features)
