@@ -1,5 +1,5 @@
 """ixtli-predict: one slide classified from its file and a run directory, without a cohort file.
-The tissue grid and the encoder are replaced by fakes, and the slide by an OpenSlide-like
+LazySlide's tiles and encoder are replaced by fakes, and the slide by an OpenSlide-like
 pyramid."""
 import json
 import os
@@ -17,8 +17,8 @@ from PIL import Image
 
 from ixtli import inference, predict
 from ixtli.data.slides import TileGrid
-from ixtli.encoders import Encoder, WeightsUnavailable
 from ixtli.data.synthetic import make_cohort
+from ixtli.lazyslide import ModelUnavailable
 from ixtli.models.heads import build_ixtli_head
 from ixtli.models.unet import build_unet
 from test_slide_inference import FakeSlide
@@ -72,17 +72,15 @@ def slide(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def fake_grid(monkeypatch, slide):
-    """ixtli.tissue.tissue_grid, recording how it is called, laying the slide's tiles."""
+def fake_tiles(monkeypatch, slide):
+    """ixtli.lazyslide.tissue_tiles, recording how it is called, laying the slide's tiles."""
     calls = {}
 
-    def tissue_grid(wsi, device, segmenter, magnification, patch_size, mpp, times):
-        calls.update(wsi=wsi, device=device, segmenter=segmenter, magnification=magnification,
-                     patch_size=patch_size, mpp=mpp)
-        times.update(load_segmenter=0.0, segmentation=0.0, grid=0.0)
+    def tissue_tiles(path, tissue, device, mpp):
+        calls.update(path=path, tissue=tissue, device=device, mpp=mpp)
         return slide.coords, TileGrid(256, 2.0)
 
-    monkeypatch.setattr(predict, 'tissue_grid', tissue_grid)
+    monkeypatch.setattr(predict, 'tissue_tiles', tissue_tiles)
     return calls
 
 
@@ -90,13 +88,13 @@ def test_arguments():
     parse = predict.build_parser().parse_args
     args = parse(['--wsi', 'slide.svs', '--run', 'run'])
     assert (args.fold, args.k, args.encoder, args.classes, args.device, args.seed, args.coords,
-            args.out, args.check, args.mpp) == (0, 256, 'conch_v15', None, None, None, None,
-                                                None, None, None)
+            args.out, args.check, args.mpp, args.tissue) == (0, 256, 'conch_v1.5', None, None, None,
+                                                             None, None, None, None, 'hest')
     args = parse(['--wsi', 'slide.svs', '--run', 'run', '--fold', '5', '--k', '64', '--encoder',
-                  'hoptimus0', '--classes', 'ER-', 'ER+', '--device', 'cuda', '--seed', '32',
+                  'h-optimus-0', '--classes', 'ER-', 'ER+', '--device', 'cuda', '--seed', '32',
                   '--coords', 'slide.h5', '--out', 'slide.json'])
     assert (args.fold, args.k, args.encoder, args.classes, args.device, args.seed, args.coords,
-            args.out) == (5, 64, 'hoptimus0', ['ER-', 'ER+'], 'cuda', 32, 'slide.h5', 'slide.json')
+            args.out) == (5, 64, 'h-optimus-0', ['ER-', 'ER+'], 'cuda', 32, 'slide.h5', 'slide.json')
     with pytest.raises(SystemExit):
         parse(['--wsi', 'slide.svs'])
 
@@ -161,64 +159,38 @@ def test_check_against_a_feature_file(run, slide):
     assert 'OK' in predict.summary(result)
 
 
-def test_an_encoder_loaded_once(run, slide):
-    """An ixtli Encoder, built once and given to predict_wsi, prepares the tiles with its own
-    transform, runs in float32 on the CPU and is recorded by its name."""
-    class Model(torch.nn.Module):
-        def forward(self, x):
-            assert x.dtype == torch.float32
-            return x.mean((2, 3)) @ PROJECTION
-
-    def transform(image):
-        return torch.from_numpy(np.asarray(image, dtype=np.float32) / 255).permute(2, 0, 1)
-
-    encoder = Encoder('hoptimus0', Model(), transform, DIM, device='cpu')
-    result = predict.predict_wsi(slide.path, run, k=K, encoder=encoder, device='cpu', seed=0,
-                                 coords=slide.h5, check=slide.h5)
-    assert result.settings['encoder'] == 'hoptimus0' and result.check['ok']
-
-
-def test_grid_laid_with_the_papers_settings(run, slide, fake_grid):
+def test_tiles_from_lazyslide(run, slide, fake_tiles):
     result = predict.predict_wsi(slide.path, run, k=K, encoder=colour_encoder, device='cpu', seed=0,
                                  mpp=0.25)
-    assert fake_grid == {'wsi': slide.path, 'device': 'cpu', 'segmenter': None, 'magnification': 20,
-                         'patch_size': 256, 'mpp': 0.25}
-    assert result.n_tiles == N and len(slide.fake.reads) == K and result.settings['coords'] == 'segmentation'
-    assert {'load_segmenter', 'segmentation', 'grid'} <= set(result.times)
+    assert fake_tiles == {'path': slide.path, 'tissue': 'hest', 'device': 'cpu', 'mpp': 0.25}
+    assert result.n_tiles == N and len(slide.fake.reads) == K
+    assert result.settings['coords'] == 'lazyslide:hest' and 'tiles' in result.times
 
 
-def test_the_grid_laid_and_the_files_draw_the_same_tiles(run, slide, fake_grid):
-    """The grid is laid column by column, the order of the paper's files: a seed draws the same
-    tiles with or without --coords."""
-    laid = predict.predict_wsi(slide.path, run, k=K, encoder=colour_encoder, device='cpu', seed=5)
-    given = predict.predict_wsi(slide.path, run, k=K, encoder=colour_encoder, device='cpu', seed=5,
-                                coords=slide.h5)
-    assert np.array_equal(laid.coords, given.coords) and laid.probabilities == given.probabilities
-
-
-def test_command(run, slide, fake_grid, monkeypatch, capsys, tmp_path):
+def test_command(run, slide, fake_tiles, monkeypatch, capsys, tmp_path):
     loaded = []
-    monkeypatch.setattr(predict, 'load_encoder', lambda name, device: loaded.append(name) or colour_encoder)
+    monkeypatch.setattr(predict, 'LazySlideEncoder',
+                        lambda name, device: loaded.append(name) or colour_encoder)
     out = tmp_path / 'slide.json'
     predict.main(['--wsi', slide.path, '--run', run, '--k', str(K), '--classes', 'ER-', 'ER+',
-                  '--seed', '32', '--device', 'cpu', '--out', str(out)])
+                  '--seed', '32', '--device', 'cpu', '--tissue', 'thresholds', '--out', str(out)])
     printed = capsys.readouterr().out
-    for text in ('P(ER-) = ', 'P(ER+) = ', 'tissue segmentation', 'selection', 'tile reading',
+    for text in ('P(ER-) = ', 'P(ER+) = ', 'tissue and tiles', 'selection', 'tile reading',
                  'tile encoding', 'classification', f'{K} of {N} tiles'):
         assert text in printed
     saved = json.loads(out.read_text())
-    assert loaded == ['conch_v15']
-    assert (saved['encoder'], saved['seed'], saved['coords']) == ('conch_v15', 32, 'segmentation')
+    assert loaded == ['conch_v1.5'] and fake_tiles['tissue'] is None
+    assert (saved['encoder'], saved['seed'], saved['coords']) == ('conch_v1.5', 32, 'lazyslide:thresholds')
 
 
 def test_command_errors_are_one_line(run, slide, monkeypatch):
     def unavailable(name, device):
-        raise WeightsUnavailable('could not download pytorch_model_vision.bin')
-    monkeypatch.setattr(predict, 'load_encoder', unavailable)
-    with pytest.raises(SystemExit, match='ixtli-predict: could not download'):
+        raise ModelUnavailable('LazySlide could not load conch_v1.5')
+    monkeypatch.setattr(predict, 'LazySlideEncoder', unavailable)
+    with pytest.raises(SystemExit, match='ixtli-predict: LazySlide could not load'):
         predict.main(['--wsi', slide.path, '--run', run, '--device', 'cpu'])
     with pytest.raises(SystemExit):
-        predict.main(['--wsi', slide.path, '--run', run, '--encoder', 'uni'])
+        predict.main(['--wsi', slide.path, '--run', run, '--tissue', 'otsu'])
 
 
 def test_inputs_that_do_not_fit(run, slide):
@@ -237,19 +209,24 @@ def test_inputs_that_do_not_fit(run, slide):
         call(run=os.path.dirname(slide.path))
 
 
-def test_ixtli_does_not_need_trident():
+def test_ixtli_without_lazyslide(run, slide):
+    """Without the extra, ixtli imports and classifies from a file of coordinates with an encoder
+    given by the caller; what needs LazySlide says how to install it."""
     src = os.path.dirname(os.path.dirname(predict.__file__))
     env = {**os.environ, 'PYTHONPATH': os.pathsep.join([src, os.environ.get('PYTHONPATH', '')])}
-    code = ("import sys; sys.modules['trident'] = None; "
-            "import ixtli.inference, ixtli.predict, ixtli.extract, ixtli.encoders, ixtli.tissue")
-    subprocess.run([sys.executable, '-c', code], check=True, env=env)
+    code = ("import sys; sys.modules['lazyslide'] = None; "
+            "import ixtli.inference; from ixtli import predict; "
+            f"predict.main(['--wsi', {slide.path!r}, '--run', {run!r}, '--device', 'cpu'])")
+    done = subprocess.run([sys.executable, '-c', code], env=env, capture_output=True, text=True)
+    assert done.returncode == 1 and 'pip install "ixtli[lazyslide]"' in done.stderr
+    assert 'Traceback' not in done.stderr
 
 
 def test_example_script(slide, monkeypatch, tmp_path):
     """examples/infer_slide.py: the run by name under the output root, the classes of the cohort."""
     cohort = make_cohort(tmp_path / 'cohort')
     write_run(tmp_path / 'outputs' / 'synthetic' / 'ixtli_seed0')
-    monkeypatch.setattr(predict, 'load_encoder', lambda name, device: colour_encoder)
+    monkeypatch.setattr(predict, 'LazySlideEncoder', lambda name, device: colour_encoder)
     script = runpy.run_path(os.path.join(EXAMPLES, 'infer_slide.py'))
     result = script['main'](['--cohort', cohort, '--output-root', str(tmp_path / 'outputs'), '--run',
                              'ixtli_seed0', '--wsi', slide.path, '--coords', slide.h5, '--k', str(K),
