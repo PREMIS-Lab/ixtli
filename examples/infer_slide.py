@@ -4,9 +4,9 @@ output root and the class names of the cohort file.
 
 The selector scores the tiles on the slide's thumbnail, k tiles are chosen, and only those are
 read from the slide and encoded (CONCH v1.5 by default, the encoder of the paper's features).
-Every option of ``ixtli-predict`` applies (``ixtli-predict --help``): without ``--coords`` the
-tissue is segmented and the tile grid laid as the paper's preprocessing did; with it, the
-candidate tiles are the coordinates of a file of the slide, TRIDENT's
+Every option of ``ixtli-predict`` applies (``ixtli-predict --help``): without ``--coords``
+LazySlide segments the tissue and lays the tiles; with it, the candidate tiles are the
+coordinates of a file of the slide, TRIDENT's
 ``<job_dir>/20x_256px_0px_overlap/patches/<slide>_patches.h5`` or a feature file. The draw is
 seeded with 0 unless ``--seed`` is given.
 
@@ -15,7 +15,8 @@ preparation (another size, another normalization) gives other features without a
 ``--check`` compares, on the chosen tiles, the encoder's features and the prediction with those
 of a feature file of the slide (its dataset named as in the cohort file).
 
-Needs access on the Hugging Face Hub to the encoder's weights (CONCH v1.5 is gated).
+Needs LazySlide (``pip install "ixtli[lazyslide]"``) and access on the Hugging Face Hub to the
+encoder's weights (CONCH v1.5 comes with MahmoodLab/TITAN, which is gated).
 
 Usage::
 

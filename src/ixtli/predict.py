@@ -2,14 +2,14 @@
 
 Only the slide and a run directory written by ``ixtli-train`` (``run.yaml`` and
 ``checkpoints/``) are needed: no cohort file, no tile coordinates, no features of the slide.
+LazySlide segments the tissue and runs the encoder: ``pip install "ixtli[lazyslide]"``.
 
-1. The tissue is segmented and the tile grid laid with the settings of the paper's
-   preprocessing (:func:`ixtli.tissue.tissue_grid`): the HEST segmenter at 10x, then the
-   256 px tiles at 20x, without overlap, that touch the tissue.
+1. LazySlide segments the tissue and lays 256 px tiles at 0.5 microns per pixel on it
+   (:func:`ixtli.lazyslide.tissue_tiles`), or the tiles are read from a file (``--coords``).
 2. The run's selector scores every tile on the slide's thumbnail, and k tiles are drawn as the
    run was trained (:func:`ixtli.inference.predict_slide`).
-3. Only these k tiles are read from the slide and encoded (:mod:`ixtli.encoders`, with the
-   preparation and precision of the paper's features), and the run's head classifies them.
+3. Only these k tiles are read from the slide and encoded by a model of LazySlide
+   (:class:`ixtli.lazyslide.LazySlideEncoder`), and the run's head classifies them.
 
 The size of the features and the number of classes are read from the head's checkpoint. The
 encoder must be the one the run's features were extracted with (CONCH v1.5 for the paper's).
@@ -17,7 +17,7 @@ encoder must be the one the run's features were extracted with (CONCH v1.5 for t
 Usage::
 
     ixtli-predict --wsi SLIDE.svs --run RUN_DIR --fold 0 --classes ER- ER+
-    ixtli-predict --wsi SLIDE.svs --run RUN_DIR --encoder hoptimus0 --seed 0 --out SLIDE.json
+    ixtli-predict --wsi SLIDE.svs --run RUN_DIR --encoder h-optimus-0 --seed 0 --out SLIDE.json
 
 From Python::
 
@@ -26,9 +26,10 @@ From Python::
     result = predict_wsi('SLIDE.svs', 'RUN_DIR', fold=0, classes=['ER-', 'ER+'])
     result.probabilities        # {'ER-': ..., 'ER+': ...}
 
-The weights of the encoder and of the segmenter come from the Hugging Face Hub on first use and
-are kept in its cache (``HF_HOME``). CONCH v1.5 and H-optimus-0 are gated: request access on
-their pages, then log in (``hf auth login``) or set ``HF_TOKEN``.
+LazySlide downloads the weights of its models from the Hugging Face Hub on first use. Several are
+gated (CONCH v1.5 comes with MahmoodLab/TITAN): request access on their pages, then log in
+(``hf auth login``) or set ``HF_TOKEN``. From Python, any other function from a list of tile
+images to their features can be the encoder, and with ``coords`` LazySlide is not needed.
 """
 import argparse
 import json
@@ -45,14 +46,14 @@ from PIL import Image
 
 from ixtli import inference
 from ixtli.data.slides import TileGrid, read_tile_grid
-from ixtli.encoders import (DEFAULT_ENCODER, ENCODERS, MissingDependency, WeightsUnavailable,
-                            load_encoder)
-from ixtli.tissue import TILE_MAGNIFICATION as TILE_MAG, TILE_SIZE, UnknownMpp, tissue_grid
+from ixtli.lazyslide import (TILE_SIZE, LazySlideEncoder, MissingDependency, ModelUnavailable,
+                             NoTiles, tissue_tiles)
+
+DEFAULT_ENCODER = 'conch_v1.5'
 
 # The times of a prediction, in seconds, in the order of the steps.
 TIMES = (('load_run', 'loading the run'), ('load_encoder', 'loading the encoder'),
-         ('load_segmenter', 'loading the segmenter'), ('segmentation', 'tissue segmentation'),
-         ('grid', 'tile grid'), ('selection', 'selection'), ('read', 'tile reading'),
+         ('tiles', 'tissue and tiles'), ('selection', 'selection'), ('read', 'tile reading'),
          ('encode', 'tile encoding'), ('classification', 'classification'), ('total', 'total'))
 
 
@@ -68,8 +69,7 @@ def feature_size(encoder, patch_size=TILE_SIZE):
 
 def check_features(path, coords, features, head, device='cpu', key='features', min_cosine=0.99):
     """Compare the encoder's features of the chosen tiles, and the prediction from them, with
-    those of a feature file of the slide (the paper's, written by TRIDENT, or by
-    ``ixtli-extract``).
+    those of a feature file of the slide (:func:`ixtli.lazyslide.export`'s, or TRIDENT's).
 
     Tiles missing from the file are counted and left out: a grid laid again may differ from
     the file's by a tile.
@@ -169,7 +169,7 @@ def class_names(classes, n_classes):
 
 
 def predict_wsi(wsi, run, fold=0, k=256, encoder=DEFAULT_ENCODER, classes=None, device=None,
-                seed=None, coords=None, batch_size=64, segmenter=None, mpp=None, check=None,
+                seed=None, coords=None, batch_size=64, tissue='hest', mpp=None, check=None,
                 check_key='features', out=None):
     """Classify one whole-slide image with a trained ixtli run, from the slide file alone.
 
@@ -184,10 +184,9 @@ def predict_wsi(wsi, run, fold=0, k=256, encoder=DEFAULT_ENCODER, classes=None, 
     k : int
         Tiles to read, encode and classify.
     encoder : str or callable
-        The name of the encoder of the run's features (``conch_v15``, the paper's, or
-        ``hoptimus0``; :data:`ixtli.encoders.ENCODERS`), or an encoder already built,
-        ``encoder(images) -> features``, such as :func:`ixtli.encoders.load_encoder`'s, to load
-        it once for many slides.
+        The encoder of the run's features: the name of a model of LazySlide (``conch_v1.5``, the
+        paper's, by default), or a function ``encoder(images) -> features``, such as a
+        :class:`ixtli.lazyslide.LazySlideEncoder` loaded once for many slides.
     classes : list of str or None
         Names of the classes, in the order of the run's labels.
     device : str or None
@@ -195,12 +194,13 @@ def predict_wsi(wsi, run, fold=0, k=256, encoder=DEFAULT_ENCODER, classes=None, 
     seed : int or None
         Seed of the draw of the k tiles; None draws from fresh entropy.
     coords : str or None
-        A file of tile coordinates of the slide with TRIDENT's attributes (TRIDENT's
-        ``_patches.h5`` or a feature file), in place of the segmentation.
+        A file of tile coordinates of the slide (a feature file, or TRIDENT's
+        ``_patches.h5``), in place of LazySlide's tissue and tiles.
     batch_size : int
         Tiles given to the encoder at once.
-    segmenter : ixtli.tissue.HestSegmenter or None
-        The tissue segmenter, loaded once for many slides; None loads it when needed.
+    tissue : str or None
+        LazySlide's tissue model (``hest``, ``grandqc`` or ``pathprofiler``), or None for its
+        thresholds, without a network (:func:`ixtli.lazyslide.lay_tiles`).
     mpp : float or None
         Microns per pixel at level 0, for a slide whose metadata lack it.
     check : str or None
@@ -218,13 +218,14 @@ def predict_wsi(wsi, run, fold=0, k=256, encoder=DEFAULT_ENCODER, classes=None, 
     InputError
         If the slide, the coordinates, the feature file, the run's ``run.yaml`` or its checkpoint
         of the fold is missing, the encoder's features do not have the size the head takes, the
-        class names do not match the run, or the slide has no tile.
-    ixtli.tissue.UnknownMpp
-        If the slide gives no microns per pixel and ``mpp`` is not given.
-    ixtli.encoders.WeightsUnavailable
-        If the weights of the encoder or of the segmenter cannot be downloaded.
-    ixtli.encoders.MissingDependency
-        If a package the encoder or the segmentation needs is not installed.
+        class names do not match the run, or the file of coordinates has no tile.
+    ixtli.lazyslide.NoTiles
+        If LazySlide finds no tissue, or the slide gives no microns per pixel and ``mpp`` is not
+        given, or was scanned below 20x.
+    ixtli.lazyslide.ModelUnavailable
+        If LazySlide does not have the model or cannot download its weights.
+    ixtli.lazyslide.MissingDependency
+        If LazySlide is needed and not installed.
     """
     begin = time.perf_counter()
     wsi, run = os.fspath(wsi), os.fspath(run)
@@ -249,7 +250,7 @@ def predict_wsi(wsi, run, fold=0, k=256, encoder=DEFAULT_ENCODER, classes=None, 
 
     start = time.perf_counter()
     name = encoder if isinstance(encoder, str) else getattr(encoder, '__name__', type(encoder).__name__)
-    encode = load_encoder(encoder, device) if isinstance(encoder, str) else encoder
+    encode = LazySlideEncoder(encoder, device) if isinstance(encoder, str) else encoder
     dim = feature_size(encode)
     if dim != in_dim:
         raise InputError(f'the encoder {name} gives {dim} features per tile and the head of the run '
@@ -257,12 +258,13 @@ def predict_wsi(wsi, run, fold=0, k=256, encoder=DEFAULT_ENCODER, classes=None, 
     times['load_encoder'] = time.perf_counter() - start
 
     if coords is None:
-        grid_coords, grid = tissue_grid(wsi, device, segmenter, TILE_MAG, TILE_SIZE, mpp,
-                                        times=times)
+        start = time.perf_counter()
+        grid_coords, grid = tissue_tiles(wsi, tissue, device, mpp)
+        times['tiles'] = time.perf_counter() - start
     else:
         grid_coords, grid = read_tile_grid(coords)
     if len(grid_coords) == 0:
-        raise InputError(f'{wsi}: no tile on the tissue')
+        raise InputError(f'no tile in {os.fspath(coords or wsi)}')
 
     draw = np.random.SeedSequence(seed)
     result = inference.predict_slide(wsi, grid_coords, grid, encode, unet, head, settings, k=k,
@@ -279,7 +281,7 @@ def predict_wsi(wsi, run, fold=0, k=256, encoder=DEFAULT_ENCODER, classes=None, 
         times={key: times[key] for key, _ in TIMES if key in times},
         settings={'run': run, 'fold': fold, 'encoder': name, 'k': k, 'seed': seed,
                   'entropy': draw.entropy, 'device': device,
-                  'coords': 'segmentation' if coords is None else os.fspath(coords)},
+                  'coords': f'lazyslide:{tissue or "thresholds"}' if coords is None else os.fspath(coords)},
         check=report)
     if out:
         os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
@@ -316,8 +318,8 @@ def build_parser():
                    help='a run directory written by ixtli-train (run.yaml, checkpoints/)')
     p.add_argument('--fold', type=int, default=0, help='the fold whose checkpoints classify the slide')
     p.add_argument('--k', type=int, default=256, help='tiles to read, encode and classify')
-    p.add_argument('--encoder', default=DEFAULT_ENCODER, choices=sorted(ENCODERS),
-                   help="encoder of the run's features (conch_v15, the paper's)")
+    p.add_argument('--encoder', default=DEFAULT_ENCODER,
+                   help="encoder of the run's features, a model of LazySlide (conch_v1.5, the paper's)")
     p.add_argument('--classes', nargs='+', default=None,
                    help="names of the classes, in the order of the run's labels (default class_0 ...)")
     p.add_argument('--device', default=None, help='cuda when available, else cpu')
@@ -327,8 +329,10 @@ def build_parser():
     p.add_argument('--out', default=None,
                    help='write the result as JSON: probabilities, chosen tiles, times')
     p.add_argument('--coords', default=None,
-                   help="tile coordinates of the slide (TRIDENT's _patches.h5, or a feature .h5), "
-                        "in place of the segmentation")
+                   help="tile coordinates of the slide (a feature .h5, or TRIDENT's _patches.h5), "
+                        "in place of LazySlide's tissue and tiles")
+    p.add_argument('--tissue', default='hest', choices=['hest', 'grandqc', 'pathprofiler', 'thresholds'],
+                   help="LazySlide's tissue model, or its thresholds, without a network")
     p.add_argument('--check', default=None,
                    help="a feature file of the slide: compare its features of the chosen tiles "
                         "with the encoder's")
@@ -345,8 +349,9 @@ def run_command(args, **options):
         result = predict_wsi(args.wsi, args.run, fold=args.fold, k=args.k, encoder=args.encoder,
                              classes=args.classes, device=args.device, seed=args.seed,
                              coords=args.coords, batch_size=args.batch_size,
+                             tissue=None if args.tissue == 'thresholds' else args.tissue,
                              mpp=args.mpp, check=args.check, out=args.out, **options)
-    except (MissingDependency, WeightsUnavailable, UnknownMpp, InputError) as e:
+    except (MissingDependency, ModelUnavailable, NoTiles, InputError) as e:
         raise SystemExit(f'ixtli-predict: {e}') from None
     print(summary(result))
     if args.out:

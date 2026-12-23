@@ -37,8 +37,8 @@ cohort file with a label table and a fold in this format, and
 |---|---|---|
 | `features` (the dataset named by `features.key`) | [N, D] float16 or float32 | one feature per tile |
 | `coords` | [N, 2] integers | level-0 `(x, y)` of each tile's top-left corner, in the order of `features` |
-| `coords` attributes `patch_size`, `level0_magnification`, `target_magnification` | numbers | the tile side at the target magnification and the two magnifications, written by TRIDENT and `ixtli-extract`; read only for inference from the slide file (`read_tile_grid`) |
-| `coords` attribute `patch_size_level0` | integer | level-0 side of a tile, written by TRIDENT and `ixtli-extract`; read for inference from the slide file when the magnifications are missing |
+| `coords` attributes `patch_size`, `patch_size_level0` | integers | the side of a tile in pixels of its image and at level 0; read only for inference from the slide file (`read_tile_grid`). TRIDENT's `level0_magnification` and `target_magnification` are read in place of the second when present |
+| `coords` attribute `read_level` | integer, optional | the pyramid level the tiles were read from, written by `ixtli.lazyslide` so that inference reads the same |
 | `coords` attribute `level_dim` | [2] integers | level-0 width and height of the slide; needed for cohorts stored as images, read from the slide otherwise |
 
 The selector places each tile on its score map from `coords` and the slide's level-0 size, so
@@ -46,14 +46,17 @@ the coordinates must be in the level-0 pixels of the image the thumbnail is read
 
 ## Features
 
+ixtli reads feature files and does not extract them; any tool that writes the datasets above
+serves, with the tiles and the encoder of one's choice. `ixtli.data.features.write_features`
+writes one from arrays, and `ixtli.lazyslide.export` from a slide processed with LazySlide
+(README, "Features").
+
 The paper uses tiles of 256 x 256 px at 20x without overlap and CONCH v1.5 features
 (768-d), extracted with TRIDENT. TRIDENT reads the magnification from the slide's metadata
 and sizes the level-0 tile so that every tile covers the tissue of a 256 px tile at 20x; its
-feature files hold `features` and `coords` as above. `ixtli-extract` writes feature files of
-new slides with the same settings, without TRIDENT: the HEST tissue segmentation at 10x, the
-256 px tiles at 20x that touch the tissue, and the same encoders (README, "Extract features").
-To classify a new slide, `ixtli-predict` lays the same tile grid and encodes only the tiles it
-chooses (README, "Predict a slide").
+feature files hold `features` and `coords` as above. To classify a new slide, `ixtli-predict`
+takes the tiles from LazySlide or from a file, and encodes only those it chooses (README,
+"Predict a slide").
 
 The cohorts of the paper, their sources and the scripts that prepare their inputs are
 documented in the experiments repository (`ixtli-experiments`, `docs/data.md`).

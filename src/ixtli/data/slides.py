@@ -134,14 +134,17 @@ def wsi_thumbnail(slide, size, name='slide'):
 class TileGrid:
     """The size of the tiles of a slide: ``patch_size``, the side in pixels at the target
     magnification, and ``downsample``, the level-0 pixels per target pixel (2 for 20x tiles
-    on a 40x slide)."""
+    on a 40x slide). ``level`` is the pyramid level the tiles were read from for their features,
+    when the file records it (:mod:`ixtli.lazyslide`); None follows :func:`tile_level`."""
     patch_size: int
     downsample: float
+    level: int | None = None
 
     @classmethod
     def from_attrs(cls, attrs):
-        """The grid of TRIDENT's attributes of a ``coords`` dataset: ``patch_size`` with
-        ``level0_magnification`` and ``target_magnification``, or with ``patch_size_level0``."""
+        """The grid of the attributes of a ``coords`` dataset: ``patch_size`` with TRIDENT's
+        ``level0_magnification`` and ``target_magnification``, or with ``patch_size_level0``;
+        ``read_level`` is optional."""
         if 'patch_size' not in attrs:
             raise ValueError('the coords have no patch_size attribute')
         patch_size = int(attrs['patch_size'])
@@ -151,12 +154,13 @@ class TileGrid:
             downsample = float(attrs['patch_size_level0']) / patch_size
         else:
             raise ValueError('the coords give neither the magnifications nor patch_size_level0')
-        return cls(patch_size, downsample)
+        level = attrs.get('read_level')
+        return cls(patch_size, downsample, None if level is None else int(level))
 
 
 def read_tile_grid(path):
     """Level-0 tile coordinates and their :class:`TileGrid` from an HDF5 file with a ``coords``
-    dataset written by TRIDENT: the coordinates of its patching step or a feature file.
+    dataset: a feature file (``docs/data.md``) or the coordinates of TRIDENT's patching step.
 
     Returns
     -------
@@ -184,7 +188,7 @@ def read_tiles(slide, coords, grid):
     """Images of the tiles at ``coords``, read as TRIDENT's patcher reads them for its features.
 
     Each tile covers ``patch_size * downsample`` level-0 pixels. It is read with OpenSlide's
-    ``read_region`` from the level of :func:`tile_level`, at that level's integer downsample,
+    ``read_region`` from the grid's level, or that of :func:`tile_level`, at its integer downsample,
     converted to RGB, and resized to ``patch_size`` with PIL's default filter, as TRIDENT's
     ``WSIPatcher`` does with ``pil=True``. An encoder's own transforms then apply to these images
     as in TRIDENT's feature step.
@@ -202,7 +206,9 @@ def read_tiles(slide, coords, grid):
     list of PIL.Image.Image
         RGB images of ``patch_size`` x ``patch_size`` pixels, in the order of ``coords``.
     """
-    level = tile_level([float(d) for d in slide.level_downsamples], grid.downsample)
+    level = grid.level
+    if level is None:
+        level = tile_level([float(d) for d in slide.level_downsamples], grid.downsample)
     side = round(round(grid.patch_size * grid.downsample) / int(slide.level_downsamples[level]))
     tiles = []
     for x, y in np.asarray(coords):

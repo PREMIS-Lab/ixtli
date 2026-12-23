@@ -36,10 +36,9 @@ thumbnail, chooses k tiles, reads only those tiles from the slide and encodes th
     result.probabilities
 
 The encoder must prepare the tiles as they were prepared for the features the run was trained
-on (:func:`ixtli.encoders.load_encoder` gives the paper's encoders); a different preparation
+on (:class:`ixtli.lazyslide.LazySlideEncoder` gives LazySlide's); a different preparation
 gives other features without any error. ``ixtli-predict`` (:mod:`ixtli.predict`) does all of it
-from the slide file alone: :mod:`ixtli.tissue` lays the tile grid and :mod:`ixtli.encoders`
-encodes the chosen tiles.
+from the slide file alone, with LazySlide's tiles and encoders (:mod:`ixtli.lazyslide`).
 """
 import os
 import time
@@ -266,7 +265,7 @@ def predict_slide(slide, coords, grid, encoder, unet, head, settings, k=256, rng
         Path of the whole-slide image, or the slide opened with OpenSlide.
     coords : ndarray, shape (N, 2)
         Level-0 ``(x, y)`` of the candidate tiles' top-left corners, as the run was trained
-        with (:func:`ixtli.tissue.tissue_grid`, or a file read by
+        with (:func:`ixtli.lazyslide.tissue_tiles`, or a file read by
         :func:`ixtli.data.slides.read_tile_grid`).
     grid : ixtli.data.slides.TileGrid
         The size of the tiles.

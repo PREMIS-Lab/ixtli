@@ -27,23 +27,26 @@ classifiers = [
 ]
 dependencies = [
     "h5py>=3.10",
-    "huggingface-hub>=0.23",
     "numpy>=1.26",
-    "opencv-python-headless>=4.8",
     "openslide-bin>=4.0.0.2",
     "openslide-python>=1.4",
     "pandas>=2.1",
     "pillow>=10.1",
     "pyyaml>=6.0.1",
     "scikit-learn>=1.3",
-    "shapely>=2.0",
-    "timm>=1.0",
     "torch>=2.2",
     "torchvision>=0.17",
     "tqdm>=4.66",
 ]
 
 [project.optional-dependencies]
+# Tissue, tiles and patch encoders (ixtli.lazyslide). LazySlide changes its API between minor
+# versions, so raise the bound with its tests. einops and einops-exts are for CONCH v1.5.
+lazyslide = [
+    "einops>=0.8.1",
+    "einops-exts>=0.0.4",
+    "lazyslide>=0.14,<0.15",
+]
 dev = [
     "pytest>=8.3",
 ]
@@ -59,7 +62,6 @@ Issues = "https://github.com/PREMIS-Lab/ixtli/issues"
 [project.scripts]
 ixtli-train = "ixtli.train.ixtli:main"
 ixtli-predict = "ixtli.predict:main"
-ixtli-extract = "ixtli.extract:main"
 
 [tool.hatch.version]
 path = "src/ixtli/__init__.py"
