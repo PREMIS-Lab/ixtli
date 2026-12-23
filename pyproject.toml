@@ -27,8 +27,10 @@ classifiers = [
 ]
 # LazySlide segments the tissue, lays the tiles, runs the encoders and stores their features. It
 # changes its API between minor versions, so raise its bound, and that of wsidata, with the tests.
-# einops and einops-exts are for its CONCH v1.5.
+# einops and einops-exts are for its CONCH v1.5. Before 0.12.7 anndata, which writes the features
+# of a store, installs with pandas 3 but cannot write its strings.
 dependencies = [
+    "anndata>=0.12.7",
     "einops>=0.8.1",
     "einops-exts>=0.0.4",
     "h5py>=3.11",
