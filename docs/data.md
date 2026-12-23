@@ -38,7 +38,7 @@ cohort file with a label table and a fold in this format, and
 | `features` (the dataset named by `features.key`) | [N, D] float16 or float32 | one feature per tile |
 | `coords` | [N, 2] integers | level-0 `(x, y)` of each tile's top-left corner, in the order of `features` |
 | `coords` attributes `patch_size`, `patch_size_level0` | integers | the side of a tile in pixels of its image and at level 0; read only for inference from the slide file (`read_tile_grid`). TRIDENT's `level0_magnification` and `target_magnification` are read in place of the second when present |
-| `coords` attribute `read_level` | integer, optional | the pyramid level the tiles were read from, written by `ixtli.lazyslide` so that inference reads the same |
+| `coords` attributes `read_level`, `read_size` | integers, optional | the pyramid level the tiles were read from and their side in its pixels, written by `ixtli.lazyslide` so that inference reads them as LazySlide did; without them the tiles are read as TRIDENT does |
 | `coords` attribute `level_dim` | [2] integers | level-0 width and height of the slide; needed for cohorts stored as images, read from the slide otherwise |
 
 The selector places each tile on its score map from `coords` and the slide's level-0 size, so

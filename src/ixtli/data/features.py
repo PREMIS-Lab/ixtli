@@ -32,8 +32,8 @@ def write_features(out, coords, features, grid, level_dim, encoder=None):
         ds.attrs.update({'patch_size': grid.patch_size,
                          'patch_size_level0': round(grid.patch_size * grid.downsample),
                          'level_dim': np.asarray(level_dim, dtype=np.int64)})
-        if grid.level is not None:
-            ds.attrs['read_level'] = grid.level
+        if grid.read_level is not None:
+            ds.attrs.update({'read_level': grid.read_level, 'read_size': grid.read_size})
         fs = f.create_dataset('features', data=np.asarray(features, dtype=np.float32))
         if encoder:
             fs.attrs['encoder'] = encoder

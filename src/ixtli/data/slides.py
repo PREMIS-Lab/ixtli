@@ -11,10 +11,11 @@ cohort stored as images, the thumbnail is the cohort's thumbnail file or, withou
 full image, and the level-0 size is the ``level_dim`` attribute stored with the tile
 coordinates, or the full image's own size.
 
-At deployment the tiles are read from the whole-slide image as TRIDENT's patcher reads
-them when it extracts features (:func:`read_tiles`), so that an encoder given these tiles
-returns the features the model was trained on.
+At deployment the tiles are read from the whole-slide image as the tool that extracted the
+features, TRIDENT or LazySlide, reads them (:func:`read_tiles`), so that an encoder given these
+tiles returns the features the model was trained on.
 """
+import functools
 import hashlib
 import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -134,17 +135,19 @@ def wsi_thumbnail(slide, size, name='slide'):
 class TileGrid:
     """The size of the tiles of a slide: ``patch_size``, the side in pixels at the target
     magnification, and ``downsample``, the level-0 pixels per target pixel (2 for 20x tiles
-    on a 40x slide). ``level`` is the pyramid level the tiles were read from for their features,
-    when the file records it (:mod:`ixtli.lazyslide`); None follows :func:`tile_level`."""
+    on a 40x slide). ``read_level`` and ``read_size``, the pyramid level and the side in its
+    pixels, say how LazySlide read the tiles for their features (:mod:`ixtli.lazyslide`); without
+    them the tiles are read as TRIDENT does (:func:`read_tiles`)."""
     patch_size: int
     downsample: float
-    level: int | None = None
+    read_level: int | None = None
+    read_size: int | None = None
 
     @classmethod
     def from_attrs(cls, attrs):
         """The grid of the attributes of a ``coords`` dataset: ``patch_size`` with TRIDENT's
         ``level0_magnification`` and ``target_magnification``, or with ``patch_size_level0``;
-        ``read_level`` is optional."""
+        ``read_level`` and ``read_size`` are optional."""
         if 'patch_size' not in attrs:
             raise ValueError('the coords have no patch_size attribute')
         patch_size = int(attrs['patch_size'])
@@ -154,8 +157,9 @@ class TileGrid:
             downsample = float(attrs['patch_size_level0']) / patch_size
         else:
             raise ValueError('the coords give neither the magnifications nor patch_size_level0')
-        level = attrs.get('read_level')
-        return cls(patch_size, downsample, None if level is None else int(level))
+        if 'read_level' in attrs and 'read_size' in attrs:
+            return cls(patch_size, downsample, int(attrs['read_level']), int(attrs['read_size']))
+        return cls(patch_size, downsample)
 
 
 def read_tile_grid(path):
@@ -184,14 +188,34 @@ def tile_level(level_downsamples, downsample, tolerance=0.1):
     return next(level for level, d in enumerate(level_downsamples) if d >= downsample)
 
 
+@functools.lru_cache(maxsize=8)
+def _area_weights(source, target):
+    """Share of each of ``source`` pixels in each of ``target`` pixels: float32 [target, source]."""
+    edges = np.arange(target + 1) * (source / target)
+    pixels = np.arange(source)
+    overlap = np.minimum(edges[1:, None], pixels + 1) - np.maximum(edges[:-1, None], pixels)
+    return (np.clip(overlap, 0, None) * (target / source)).astype(np.float32)
+
+
+def shrink(image, size):
+    """A square RGB image reduced to ``size`` pixels by averaging the area under each pixel, as
+    OpenCV's ``INTER_AREA``, with which LazySlide reduces its tiles."""
+    pixels = np.asarray(image, dtype=np.float32)
+    weights = _area_weights(len(pixels), size)
+    rows = (weights @ pixels.reshape(len(pixels), -1)).reshape(size, -1, 3)
+    out = (weights @ rows.transpose(1, 0, 2).reshape(len(pixels), -1)).reshape(size, size, 3)
+    return Image.fromarray((out.transpose(1, 0, 2) + 0.5).astype(np.uint8))
+
+
 def read_tiles(slide, coords, grid):
-    """Images of the tiles at ``coords``, read as TRIDENT's patcher reads them for its features.
+    """Images of the tiles at ``coords``, read as they were for the features of the slide.
 
     Each tile covers ``patch_size * downsample`` level-0 pixels. It is read with OpenSlide's
-    ``read_region`` from the grid's level, or that of :func:`tile_level`, at its integer downsample,
+    ``read_region`` from the level of :func:`tile_level`, at that level's integer downsample,
     converted to RGB, and resized to ``patch_size`` with PIL's default filter, as TRIDENT's
-    ``WSIPatcher`` does with ``pil=True``. An encoder's own transforms then apply to these images
-    as in TRIDENT's feature step.
+    ``WSIPatcher`` does with ``pil=True``. A grid of LazySlide (``read_level``, ``read_size``) is
+    read as LazySlide does: ``read_size`` pixels of that level, reduced by :func:`shrink`. An
+    encoder's own transforms then apply to these images.
 
     Parameters
     ----------
@@ -206,14 +230,18 @@ def read_tiles(slide, coords, grid):
     list of PIL.Image.Image
         RGB images of ``patch_size`` x ``patch_size`` pixels, in the order of ``coords``.
     """
-    level = grid.level
-    if level is None:
+    if grid.read_level is None:
         level = tile_level([float(d) for d in slide.level_downsamples], grid.downsample)
-    side = round(round(grid.patch_size * grid.downsample) / int(slide.level_downsamples[level]))
+        side = round(round(grid.patch_size * grid.downsample) / int(slide.level_downsamples[level]))
+    else:
+        level, side = grid.read_level, grid.read_size
     tiles = []
     for x, y in np.asarray(coords):
         tile = slide.read_region((int(x), int(y)), level, (side, side)).convert('RGB')
-        tiles.append(tile.resize((grid.patch_size, grid.patch_size)))
+        if grid.read_level is not None and side > grid.patch_size:
+            tiles.append(shrink(tile, grid.patch_size))
+        else:
+            tiles.append(tile.resize((grid.patch_size, grid.patch_size)))
     return tiles
 
 

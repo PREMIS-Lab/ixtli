@@ -107,7 +107,7 @@ def tile_grid(wsi, tile_key='tiles'):
     :class:`~ixtli.data.slides.TileGrid`."""
     spec = wsi.tile_spec(tile_key)
     coords = wsi.shapes[tile_key].bounds[['minx', 'miny']].to_numpy().astype(np.int64)
-    return coords, TileGrid(spec.width, spec.base_width / spec.width, spec.ops_level)
+    return coords, TileGrid(spec.width, spec.base_width / spec.width, spec.ops_level, spec.ops_width)
 
 
 def export(wsi, model, out, tile_key='tiles'):
@@ -156,5 +156,5 @@ class LazySlideEncoder:
 
     @torch.inference_mode()
     def __call__(self, images):
-        batch = torch.stack([self.transform(np.asarray(image)) for image in images])
+        batch = torch.stack([self.transform(np.array(image)) for image in images])
         return torch.as_tensor(self.model.encode_image(batch.to(self.device))).float()
