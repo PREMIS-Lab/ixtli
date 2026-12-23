@@ -68,7 +68,8 @@ def slide(tmp_path):
 
 def test_tiles_of_256_px_at_half_a_micron(slide):
     coords, grid = lz.tissue_tiles(slide, tissue=None)
-    assert grid.patch_size == 256 and round(256 * grid.downsample) == 506 and grid.level == 0
+    assert grid.patch_size == 256 and round(256 * grid.downsample) == 506
+    assert (grid.read_level, grid.read_size) == (0, 506)
     assert len(coords) > 30 and (coords >= 0).all() and (coords + 506 <= [W, H]).all()
 
 
@@ -98,12 +99,14 @@ def test_export_and_predict(tmp_path, slide):
     lz.export(wsi, 'colour', out)
     with h5py.File(out) as f:
         assert f['features'].shape == (len(f['coords']), DIM) and f['features'].attrs['encoder'] == 'colour'
-        assert f['coords'].attrs['level_dim'].tolist() == [W, H] and f['coords'].attrs['read_level'] == 0
+        assert f['coords'].attrs['level_dim'].tolist() == [W, H] and f['coords'].attrs['read_size'] == 506
         stored = f['features'][:]
     coords, grid = read_tile_grid(out)
     tiles = read_tiles(openslide.OpenSlide(slide), coords, grid)
+    theirs = [item['image'] for item in wsi.ds.tile_images('tiles')]
+    assert max(np.abs(np.asarray(a, dtype=int) - b).max() for a, b in zip(tiles, theirs)) <= 1
     encoded = lz.LazySlideEncoder('colour')(tiles).numpy()
-    assert np.allclose(encoded, stored, atol=0.01)
+    assert np.allclose(encoded, stored, atol=1e-3)
 
     run = write_run(tmp_path / 'run')
     options = dict(k=8, encoder='colour', device='cpu', seed=3)

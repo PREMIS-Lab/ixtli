@@ -52,9 +52,13 @@ needed. The command
 The features of the whole slide are never extracted. The command prints the class
 probabilities and the time of each step; `--out` also writes them, with the coordinates of the
 chosen tiles, to a JSON file. The draw is random, as in training; `--seed` makes it
-reproducible. `--coords` takes a file of tile coordinates of the slide (a feature file, or
-TRIDENT's `_patches.h5`) in place of LazySlide's. `ixtli-predict --help` lists the other options.
-The same from Python:
+reproducible. `ixtli-predict --help` lists the other options.
+
+The HEST model reads the slide at 1 micron per pixel and takes from half a minute to five minutes
+per slide on a GPU, most of the time of the command. `--tissue thresholds` finds the tissue in
+seconds without a network, and `--coords` takes a file of tile coordinates of the slide (a
+feature file, or TRIDENT's `_patches.h5`) in place of LazySlide's tissue and tiles. The same from
+Python:
 
 ```python
 from ixtli.predict import predict_wsi
@@ -199,9 +203,10 @@ result = inference.predict_slide('SLIDE.svs', coords, grid, encoder, unet, head,
 result.probabilities, result.tiles
 ```
 
-The tiles reach the encoder as the paper's preprocessing read them (256 px at 20x); the encoder
-must then prepare them as the run's features were prepared, since another preparation gives
-other features without any error. `ixtli.lazyslide.LazySlideEncoder` gives LazySlide's encoders,
+The tiles reach the encoder as they were read for the features of the file, by TRIDENT or by
+LazySlide (`ixtli.data.slides.read_tiles`); the encoder must then prepare them as the run's
+features were prepared, since another preparation gives other features without any error.
+LazySlide's H-optimus-0, for one, resizes the tiles with another filter than TRIDENT's. `ixtli.lazyslide.LazySlideEncoder` gives LazySlide's encoders,
 and `ixtli-predict --check` compares the features and the prediction with a feature file of the
 slide; `examples/infer_slide.py` runs it on a slide of a cohort, with the cohort's class names.
 
