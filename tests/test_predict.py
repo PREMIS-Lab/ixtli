@@ -4,8 +4,6 @@ pyramid."""
 import json
 import os
 import runpy
-import subprocess
-import sys
 import types
 
 import h5py
@@ -16,7 +14,7 @@ import yaml
 from PIL import Image
 
 from ixtli import inference, predict
-from ixtli.data.slides import TileGrid
+from ixtli.data.features import MissingFeatures, TileGrid
 from ixtli.data.synthetic import make_cohort
 from ixtli.lazyslide import ModelUnavailable
 from ixtli.models.heads import build_ixtli_head
@@ -52,8 +50,9 @@ def run(tmp_path):
 
 @pytest.fixture
 def slide(tmp_path, monkeypatch):
-    """A 40x slide with N tiles of 20x, opened as FakeSlide, and TRIDENT's feature file of it
-    (its coordinates and the features colour_encoder gives its tiles)."""
+    """A 40x slide with N tiles of 20x, opened as FakeSlide, and an HDF5 file of its features as
+    TRIDENT writes it (its coordinates and the features colour_encoder gives its tiles). The
+    stores of LazySlide are in test_lazyslide."""
     rng = np.random.default_rng(0)
     cells = rng.choice(16 * 12, N, replace=False)
     coords = np.stack([cells % 16, cells // 16], 1) * 512
@@ -151,7 +150,7 @@ def test_the_draw_is_reproducible(run, slide):
         'the recorded entropy repeats a draw made without a seed'
 
 
-def test_check_against_a_feature_file(run, slide):
+def test_check_against_an_hdf5_file(run, slide):
     result = predict.predict_wsi(slide.path, run, k=K, encoder=colour_encoder, device='cpu', seed=0,
                                  coords=slide.h5, check=slide.h5)
     assert (result.check['tiles'], result.check['missing'], result.check['ok']) == (K, 0, True)
@@ -207,29 +206,22 @@ def test_inputs_that_do_not_fit(run, slide):
         call(wsi=slide.path + '.missing')
     with pytest.raises(predict.InputError, match='no run.yaml'):
         call(run=os.path.dirname(slide.path))
-
-
-def test_ixtli_without_lazyslide(run, slide):
-    """Without the extra, ixtli imports and classifies from a file of coordinates with an encoder
-    given by the caller; what needs LazySlide says how to install it."""
-    src = os.path.dirname(os.path.dirname(predict.__file__))
-    env = {**os.environ, 'PYTHONPATH': os.pathsep.join([src, os.environ.get('PYTHONPATH', '')])}
-    code = ("import sys; sys.modules['lazyslide'] = None; "
-            "import ixtli.inference; from ixtli import predict; "
-            f"predict.main(['--wsi', {slide.path!r}, '--run', {run!r}, '--device', 'cpu'])")
-    done = subprocess.run([sys.executable, '-c', code], env=env, capture_output=True, text=True)
-    assert done.returncode == 1 and 'pip install "ixtli[lazyslide]"' in done.stderr
-    assert 'Traceback' not in done.stderr
+    with pytest.raises(MissingFeatures, match='no dataset other; it has: coords, features'):
+        call(check=slide.h5, check_key='other')
 
 
 def test_example_script(slide, monkeypatch, tmp_path):
-    """examples/infer_slide.py: the run by name under the output root, the classes of the cohort."""
+    """examples/infer_slide.py: the run by name under the output root, the classes and the encoder
+    of the cohort."""
     cohort = make_cohort(tmp_path / 'cohort')
     write_run(tmp_path / 'outputs' / 'synthetic' / 'ixtli_seed0')
-    monkeypatch.setattr(predict, 'LazySlideEncoder', lambda name, device: colour_encoder)
+    loaded = []
+    monkeypatch.setattr(predict, 'LazySlideEncoder',
+                        lambda name, device: loaded.append(name) or colour_encoder)
     script = runpy.run_path(os.path.join(EXAMPLES, 'infer_slide.py'))
     result = script['main'](['--cohort', cohort, '--output-root', str(tmp_path / 'outputs'), '--run',
                              'ixtli_seed0', '--wsi', slide.path, '--coords', slide.h5, '--k', str(K),
                              '--check', slide.h5, '--device', 'cpu'])
     assert list(result.probabilities) == ['a', 'b'] and result.settings['seed'] == 0
+    assert loaded == ['synthetic']
     assert result.check['ok'] and len(slide.fake.reads) == K

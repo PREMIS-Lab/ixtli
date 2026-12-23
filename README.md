@@ -27,13 +27,14 @@ The experiments of the paper (the competitor methods, the evaluation over tile b
 the baselines on every tile, the cost, the statistics, the figures and the tables) are
 built on this library in a separate repository, `ixtli-experiments`.
 
+[LazySlide](https://lazyslide.readthedocs.io) prepares the slides: it segments the tissue, lays the
+tiles, runs the pretrained encoder and stores the features, which ixtli reads from there.
+
 ## Predict a slide
 
-`ixtli-predict` classifies one whole-slide image with a trained run, from the slide file alone.
-[LazySlide](https://lazyslide.readthedocs.io) segments the tissue and encodes the tiles:
+`ixtli-predict` classifies one whole-slide image with a trained run, from the slide file alone:
 
 ```bash
-pip install "ixtli[lazyslide]"
 ixtli-predict --wsi SLIDE.svs --run RUN_DIR --fold 0 --classes ER- ER+ --out SLIDE.json
 ```
 
@@ -56,9 +57,8 @@ reproducible. `ixtli-predict --help` lists the other options.
 
 The HEST model reads the slide at 1 micron per pixel and takes from half a minute to five minutes
 per slide on a GPU, most of the time of the command. `--tissue thresholds` finds the tissue in
-seconds without a network, and `--coords` takes a file of tile coordinates of the slide (a
-feature file, or TRIDENT's `_patches.h5`) in place of LazySlide's tissue and tiles. The same from
-Python:
+seconds without a network, and `--coords SLIDE.zarr` takes the tiles of a slide that LazySlide has
+already processed (below). The same from Python:
 
 ```python
 from ixtli.predict import predict_wsi
@@ -72,34 +72,35 @@ LazySlide downloads the weights of its models from the Hugging Face Hub on first
 model's license. Several are gated (CONCH v1.5 comes with MahmoodLab/TITAN): request access on
 their pages, then `hf auth login` or set `HF_TOKEN`. A GPU is used when there is one (`--device`).
 
-## Features
+## Features for training
 
-ixtli does not extract features. Training reads them from one HDF5 file per slide, `features`
-and `coords` (`docs/data.md`), written by any tool: TRIDENT's files are read as they are, and
-`ixtli.lazyslide` writes LazySlide's:
+Training reads the features of every tile. Process each slide once with LazySlide:
 
 ```python
 import lazyslide as zs
-from ixtli.lazyslide import export, lay_tiles
+from ixtli.lazyslide import lay_tiles
 
-wsi = zs.open_wsi('SLIDE.svs', store=None)
+wsi = zs.open_wsi('SLIDE.svs')
 lay_tiles(wsi)                                # tissue, and 256 px tiles at 0.5 microns per pixel
 zs.tl.feature_extraction(wsi, 'conch_v1.5')
-export(wsi, 'conch_v1.5', 'features/SLIDE.h5')
+wsi.write()                                   # SLIDE.zarr, next to the slide
 ```
 
-The features of the paper were extracted with TRIDENT. LazySlide lays other tiles and prepares
-them in another way, so its features are close to the paper's but not equal; the paper's numbers
-are reproduced from TRIDENT's features
+`SLIDE.zarr` is LazySlide's store of the slide, with its tiles and their features, and ixtli reads
+it as it is. `zs.open_wsi('SLIDE.svs', store='stores')` keeps the stores in another directory.
+
+ixtli also reads features extracted with another tool from HDF5 files, such as TRIDENT's
+(`docs/data.md`, "HDF5 files"). The features of the paper were extracted with TRIDENT. LazySlide
+lays other tiles and prepares them in another way, so its features are close to the paper's but not
+equal; the paper's numbers are reproduced from TRIDENT's features
 ([ixtli-MIDL](https://github.com/PREMIS-Lab/ixtli-MIDL)).
 
 ## Install
 
-Python 3.11 or later, from PyPI:
+Python 3.11.5 or later, from PyPI (LazySlide is installed with it):
 
 ```bash
-pip install ixtli                  # training and inference from feature files
-pip install "ixtli[lazyslide]"     # with LazySlide, to classify a slide from its file
+pip install ixtli
 ```
 
 From a clone of this repository, with the tests:
@@ -118,8 +119,8 @@ OpenSlide comes with `openslide-bin`; no system package is needed.
 
 ## Quickstart
 
-`examples/quickstart.ipynb` walks through the basic example in a notebook: the input format, a
-short training on the CPU and the inference on one slide (`pip install -e ".[examples]"` adds
+`examples/quickstart.ipynb` walks through the basic example in a notebook: the input, a short
+training on the CPU and the inference on one slide (`pip install -e ".[examples]"` adds
 Jupyter and matplotlib). The same steps from the command line, on a synthetic cohort of twelve
 slides, take a few minutes on the CPU:
 
@@ -134,10 +135,9 @@ python examples/infer.py --cohort /tmp/ixtli_demo/cohort.yaml \
 
 ## Data
 
-A cohort is described by one `cohort.yaml` that names the label table, the split files,
-the per-slide feature files and the slide images (`docs/data.md`). Each feature file is an
-HDF5 file with the tile features under `features` and the level-0 coordinates of the tiles'
-top-left corners under `coords`. `examples/cohort.yaml` is a commented cohort file, with a
+A cohort is described by one `cohort.yaml` that names the label table, the split files, the
+slides and the encoder of their features (`docs/data.md`). The features are read from LazySlide's
+store of each slide. `examples/cohort.yaml` is a commented cohort file, with a
 label table (`examples/labels.csv`) and a fold (`examples/splits/splits_0.csv`) in this format.
 
 ## Training
@@ -190,25 +190,25 @@ probabilities = inference.predict(head, features_of(tiles))   # features of the 
 ```
 
 `inference.predict_slide` does the same from the whole-slide image, and reads and encodes only
-the k chosen tiles. The candidate tiles are the slide's tile coordinates (a file of them, or
-`ixtli.lazyslide.tissue_tiles`), and the encoder is any function from a list of tile images to
-their features:
+the k chosen tiles. The candidate tiles come from the slide itself (`tissue_tiles`) or from its
+store (`ixtli.data.features.read_tile_grid`), and the encoder is any function from a list of tile
+images to their features:
 
 ```python
-from ixtli.data.slides import read_tile_grid
+from ixtli.lazyslide import LazySlideEncoder, tissue_tiles
 
-coords, grid = read_tile_grid('job/20x_256px_0px_overlap/patches/SLIDE_patches.h5')
+coords, grid = tissue_tiles('SLIDE.svs')
+encoder = LazySlideEncoder('conch_v1.5', 'cuda')
 result = inference.predict_slide('SLIDE.svs', coords, grid, encoder, unet, head, settings,
                                  k=256, rng=np.random.default_rng(0))
 result.probabilities, result.tiles
 ```
 
-The tiles reach the encoder as they were read for the features of the file, by TRIDENT or by
-LazySlide (`ixtli.data.slides.read_tiles`); the encoder must then prepare them as the run's
-features were prepared, since another preparation gives other features without any error.
-LazySlide's H-optimus-0, for one, resizes the tiles with another filter than TRIDENT's. `ixtli.lazyslide.LazySlideEncoder` gives LazySlide's encoders,
-and `ixtli-predict --check` compares the features and the prediction with a feature file of the
-slide; `examples/infer_slide.py` runs it on a slide of a cohort, with the cohort's class names.
+The tiles are read as LazySlide reads them (`ixtli.data.slides.read_tiles`). The encoder must
+prepare them as the run's features were prepared, since another preparation gives other features
+without any error: `ixtli-predict --check SLIDE.zarr` compares the features and the prediction with
+those of the slide's store. `examples/infer_slide.py` runs `ixtli-predict` on a slide of a cohort,
+with the cohort's class names and encoder.
 
 ## Layout
 
@@ -217,10 +217,10 @@ src/ixtli/
   config.py              cohort files and output locations
   selection.py           Gumbel top-k, soft top-k, sampling without replacement
   inference.py           a trained run: selector scores, the draw of k tiles, the prediction
-  lazyslide.py           tiles, features and encoders from LazySlide (the extra lazyslide)
+  lazyslide.py           the tissue, the tiles and the encoders, from LazySlide
   predict.py             one slide from its file: its tiles, k of them encoded (ixtli-predict)
   metrics.py             slide-level metrics
-  data/                  labels and folds; feature files; thumbnails, coordinates and bags
+  data/                  labels and folds; the stores of LazySlide; thumbnails and feature bags
   models/                selector U-Nets; attention-MIL heads (gated ABMIL, CLAM-SB, CLAM-MB,
                          DSMIL, ACMIL, TransMIL, DTFD-MIL)
   train/ixtli.py         the trainer (ixtli-train)

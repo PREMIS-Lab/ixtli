@@ -6,7 +6,8 @@ import torch
 from PIL import Image
 
 from ixtli import inference
-from ixtli.data.slides import TileGrid, read_tiles, tile_level
+from ixtli.data.features import TileGrid
+from ixtli.data.slides import read_tiles, tile_level
 from ixtli.models.heads import build_ixtli_head
 from ixtli.models.unet import build_unet
 

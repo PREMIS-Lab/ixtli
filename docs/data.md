@@ -6,13 +6,8 @@ A cohort is described by one `cohort.yaml` (`ixtli.config`). A cohort needs:
   and `case_id` (the patient, used to group the folds);
 - **folds**, `splits_{k}.csv` files with the columns `train`, `val` and `test`, each a
   list of slide ids;
-- **features**, one HDF5 file per slide with the tile features under `features`
-  ([N, D]) and the level-0 coordinates of the tiles' top-left corners under `coords`
-  ([N, 2]);
-- **an image** of each slide from which the thumbnail is read: a whole-slide image read
-  with OpenSlide, or, for cohorts stored as images, a thumbnail or the full image. In the
-  second case the level-0 size of the image is read from the `level_dim` attribute of the
-  `coords` dataset.
+- **the slides**, whole-slide images read with OpenSlide; the selector reads their thumbnails;
+- **the store of each slide**, written by LazySlide, with the slide's tiles and their features.
 
 ```yaml
 name: tcga_brca_er
@@ -20,7 +15,7 @@ classes: [ER-, ER+]
 labels: labels.csv
 splits: splits
 features:
-  path: ${IXTLI_DATA}/tcga_brca/features_conch_v15/{slide_id}.h5
+  key: conch_v1.5
   dim: 768
 slides:
   wsi: ${IXTLI_DATA}/tcga_brca/slides/{slide_id}.svs
@@ -31,32 +26,58 @@ cohort file; per-slide paths contain the placeholder `{slide_id}`. `examples/` h
 cohort file with a label table and a fold in this format, and
 `examples/make_synthetic_cohort.py` writes a complete small cohort.
 
-## Feature files
+## Stores
+
+LazySlide saves what it computes on a slide in a Zarr store, by default `SLIDE.zarr` next to
+`SLIDE.svs`. These steps write a store that ixtli reads:
+
+```python
+import lazyslide as zs
+from ixtli.lazyslide import lay_tiles
+
+wsi = zs.open_wsi('SLIDE.svs')
+lay_tiles(wsi)
+zs.tl.feature_extraction(wsi, 'conch_v1.5')
+wsi.write()
+```
+
+| Key of the cohort file | Content |
+|---|---|
+| `features.key` | the encoder, by its name in LazySlide: the features are the table `conch_v1.5_tiles` of the store. A store may hold the features of several encoders |
+| `features.dim` | the size of a feature |
+| `features.path` | the path of the stores when they are not next to the slides, such as `${IXTLI_DATA}/tcga_brca/stores/{slide_id}.zarr` |
+
+`lay_tiles` lays 256 x 256 px tiles at 0.5 microns per pixel without overlap on the tissue that
+LazySlide's HEST model finds. Any other tiles laid with LazySlide under its default name, `tiles`,
+serve too, but `ixtli-predict` lays those of `lay_tiles` unless it is given the store
+(`--coords SLIDE.zarr`).
+
+A store also keeps the metadata of the slide's file (the scan date and the file name, among others):
+handle it with the same care as the slide before sharing it.
+
+## HDF5 files
+
+Features that were extracted with another tool are read from one HDF5 file per slide, named by
+`features.path`. TRIDENT's files, from which the paper's results come, are read as they are:
+
+```yaml
+features:
+  path: ${IXTLI_DATA}/tcga_brca/features_conch_v15/{slide_id}.h5
+  dim: 768
+```
 
 | Item | Shape or type | Content |
 |---|---|---|
-| `features` (the dataset named by `features.key`) | [N, D] float16 or float32 | one feature per tile |
+| `features` (or the dataset named by `features.key`) | [N, D] float16 or float32 | one feature per tile |
 | `coords` | [N, 2] integers | level-0 `(x, y)` of each tile's top-left corner, in the order of `features` |
-| `coords` attributes `patch_size`, `patch_size_level0` | integers | the side of a tile in pixels of its image and at level 0; read only for inference from the slide file (`read_tile_grid`). TRIDENT's `level0_magnification` and `target_magnification` are read in place of the second when present |
-| `coords` attributes `read_level`, `read_size` | integers, optional | the pyramid level the tiles were read from and their side in its pixels, written by `ixtli.lazyslide` so that inference reads them as LazySlide did; without them the tiles are read as TRIDENT does |
-| `coords` attribute `level_dim` | [2] integers | level-0 width and height of the slide; needed for cohorts stored as images, read from the slide otherwise |
+| `coords` attributes `patch_size`, `patch_size_level0` | integers | the side of a tile in pixels of its image and at level 0; read only by `ixtli-predict --coords`. TRIDENT's `level0_magnification` and `target_magnification` are read in place of the second when present |
+| `coords` attribute `level_dim` | [2] integers | level-0 width and height of the slide; needed for slides stored as images |
 
-The selector places each tile on its score map from `coords` and the slide's level-0 size, so
-the coordinates must be in the level-0 pixels of the image the thumbnail is read from.
-
-## Features
-
-ixtli reads feature files and does not extract them; any tool that writes the datasets above
-serves, with the tiles and the encoder of one's choice. `ixtli.data.features.write_features`
-writes one from arrays, and `ixtli.lazyslide.export` from a slide processed with LazySlide
-(README, "Features").
-
-The paper uses tiles of 256 x 256 px at 20x without overlap and CONCH v1.5 features
-(768-d), extracted with TRIDENT. TRIDENT reads the magnification from the slide's metadata
-and sizes the level-0 tile so that every tile covers the tissue of a 256 px tile at 20x; its
-feature files hold `features` and `coords` as above. To classify a new slide, `ixtli-predict`
-takes the tiles from LazySlide or from a file, and encodes only those it chooses (README,
-"Predict a slide").
+The coordinates must be in the level-0 pixels of the image the thumbnail is read from. A cohort
+whose slides are stored as images gives `slides.thumbnail` or `slides.image` in place of
+`slides.wsi`. `ixtli-predict` encodes with LazySlide, whose preparation of the tiles is not
+TRIDENT's for every encoder (H-optimus-0 is resized with another filter); `--check` shows the
+difference on a slide.
 
 The cohorts of the paper, their sources and the scripts that prepare their inputs are
 documented in the experiments repository (`ixtli-experiments`, `docs/data.md`).

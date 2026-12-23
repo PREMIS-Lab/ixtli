@@ -28,9 +28,9 @@ encoding. :func:`predict_slide` does all of it from the whole-slide image: it re
 thumbnail, chooses k tiles, reads only those tiles from the slide and encodes them with an
 ``encoder`` given by the caller, a function from a list of tile images to their features::
 
-    from ixtli.data.slides import read_tile_grid
+    from ixtli.data.features import read_tile_grid
 
-    coords, grid = read_tile_grid('features/slide.h5')   # the tile coordinates of a feature file
+    coords, grid = read_tile_grid('slide.zarr')          # the tiles in the slide's store
     result = inference.predict_slide('slide.svs', coords, grid, encoder, unet, head, settings,
                                      k=256, rng=np.random.default_rng(0))
     result.probabilities
@@ -256,7 +256,7 @@ def predict_slide(slide, coords, grid, encoder, unet, head, settings, k=256, rng
 
     The selector scores every tile on the thumbnail, k tiles are chosen as the run was trained
     (:func:`choose_tiles`), and only these are read from the slide, encoded by ``encoder`` and
-    classified by the head. The result equals :func:`predict` on the rows of a feature file for
+    classified by the head. The result equals :func:`predict` on the stored features for
     the same tiles, when the encoder reproduces the features of that file.
 
     Parameters
@@ -266,8 +266,8 @@ def predict_slide(slide, coords, grid, encoder, unet, head, settings, k=256, rng
     coords : ndarray, shape (N, 2)
         Level-0 ``(x, y)`` of the candidate tiles' top-left corners, as the run was trained
         with (:func:`ixtli.lazyslide.tissue_tiles`, or a file read by
-        :func:`ixtli.data.slides.read_tile_grid`).
-    grid : ixtli.data.slides.TileGrid
+        :func:`ixtli.data.features.read_tile_grid`).
+    grid : ixtli.data.features.TileGrid
         The size of the tiles.
     encoder : callable
         ``encoder(images) -> features``: a list of PIL RGB tiles of ``grid.patch_size`` pixels

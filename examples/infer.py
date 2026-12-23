@@ -1,9 +1,9 @@
 """Classify one slide with a trained ixtli run: the selector scores the tiles on the thumbnail,
 k tiles are chosen and the head classifies their features.
 
-The features of every tile are read from the cohort's feature file and the chosen rows are
-taken; ``ixtli-predict`` (and examples/infer_slide.py) instead reads and encodes only the chosen
-tiles from the slide.
+The features of every tile are read from the slide's store and the chosen rows are taken;
+``ixtli-predict`` (and examples/infer_slide.py) instead reads and encodes only the chosen tiles
+from the slide.
 
 Usage::
 
@@ -12,11 +12,11 @@ Usage::
 """
 import argparse
 
-import h5py
 import numpy as np
 import torch
 
 from ixtli import config, inference
+from ixtli.data.features import read_features
 from ixtli.data.slides import read_coords, read_thumbnail
 
 
@@ -47,8 +47,8 @@ def main(argv=None):
         scores = inference.selector_scores(unet, thumb, coords, level0, settings['grid_size'], args.device)
         tiles = inference.choose_tiles(settings, args.k, rng, scores)
 
-    with h5py.File(cohort.feature_path(args.slide), 'r') as f:
-        features = torch.from_numpy(f[cohort.feature_key][np.sort(tiles)].astype(np.float32)).to(args.device)
+    stored = read_features(cohort.feature_path(args.slide), cohort.feature_key)
+    features = torch.from_numpy(stored[np.sort(tiles)]).float().to(args.device)
     probabilities = inference.predict(head, features)
     print(f'{args.slide}: {len(tiles)} of {len(coords)} tiles')
     for name, q in zip(cohort.classes, probabilities):

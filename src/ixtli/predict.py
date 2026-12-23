@@ -2,10 +2,11 @@
 
 Only the slide and a run directory written by ``ixtli-train`` (``run.yaml`` and
 ``checkpoints/``) are needed: no cohort file, no tile coordinates, no features of the slide.
-LazySlide segments the tissue and runs the encoder: ``pip install "ixtli[lazyslide]"``.
+LazySlide segments the tissue and runs the encoder.
 
 1. LazySlide segments the tissue and lays 256 px tiles at 0.5 microns per pixel on it
-   (:func:`ixtli.lazyslide.tissue_tiles`), or the tiles are read from a file (``--coords``).
+   (:func:`ixtli.lazyslide.tissue_tiles`), or the tiles are those already laid in the slide's
+   store (``--coords SLIDE.zarr``).
 2. The run's selector scores every tile on the slide's thumbnail, and k tiles are drawn as the
    run was trained (:func:`ixtli.inference.predict_slide`).
 3. Only these k tiles are read from the slide and encoded by a model of LazySlide
@@ -29,7 +30,7 @@ From Python::
 LazySlide downloads the weights of its models from the Hugging Face Hub on first use. Several are
 gated (CONCH v1.5 comes with MahmoodLab/TITAN): request access on their pages, then log in
 (``hf auth login``) or set ``HF_TOKEN``. From Python, any other function from a list of tile
-images to their features can be the encoder, and with ``coords`` LazySlide is not needed.
+images to their features can be the encoder.
 """
 import argparse
 import json
@@ -38,16 +39,15 @@ import re
 import time
 from dataclasses import dataclass
 
-import h5py
 import numpy as np
 import torch
 import torch.nn.functional as F
 from PIL import Image
 
 from ixtli import inference
-from ixtli.data.slides import TileGrid, read_tile_grid
-from ixtli.lazyslide import (TILE_SIZE, LazySlideEncoder, MissingDependency, ModelUnavailable,
-                             NoTiles, tissue_tiles)
+from ixtli.data.features import (MissingFeatures, TileGrid, is_store, read_features, read_tile_coords,
+                                 read_tile_grid)
+from ixtli.lazyslide import TILE_SIZE, LazySlideEncoder, ModelUnavailable, NoTiles, tissue_tiles
 
 DEFAULT_ENCODER = 'conch_v1.5'
 
@@ -67,24 +67,23 @@ def feature_size(encoder, patch_size=TILE_SIZE):
     return int(torch.as_tensor(encoder([tile])).shape[-1])
 
 
-def check_features(path, coords, features, head, device='cpu', key='features', min_cosine=0.99):
-    """Compare the encoder's features of the chosen tiles, and the prediction from them, with
-    those of a feature file of the slide (:func:`ixtli.lazyslide.export`'s, or TRIDENT's).
+def check_features(path, key, coords, features, head, device='cpu', min_cosine=0.99):
+    """Compare the encoder's features of the chosen tiles, and the prediction from them, with the
+    features ``key`` of the slide's store, or of an HDF5 file (:func:`ixtli.data.features.read_features`).
 
-    Tiles missing from the file are counted and left out: a grid laid again may differ from
-    the file's by a tile.
+    Tiles missing from the store are counted and left out: a grid laid again may differ from
+    the stored one by a tile.
 
     Returns
     -------
     dict
-        ``file``; the ``tiles`` compared and those ``missing`` from the file; ``min_cosine``
+        ``file``; the ``tiles`` compared and those ``missing`` from it; ``min_cosine``
         and ``mean_cosine``, the cosine similarity of the two features of each tile;
         ``max_probability_difference`` between the predictions from the two sets of features;
         ``ok``, every tile's features agree to ``min_cosine``.
     """
-    with h5py.File(path, 'r') as f:
-        row = {(int(x), int(y)): i for i, (x, y) in enumerate(f['coords'][:])}
-        stored = f[key][:]
+    row = {(int(x), int(y)): i for i, (x, y) in enumerate(read_tile_coords(path)[0])}
+    stored = read_features(path, key)
     tiles = [(int(x), int(y)) for x, y in np.asarray(coords)]
     present = [i for i, tile in enumerate(tiles) if tile in row]
     if not present:
@@ -123,7 +122,7 @@ class WSIPrediction:
         the draw: ``--seed`` repeats a draw made without one), ``device`` and the source of
         the grid, ``coords``.
     check : dict or None
-        The comparison with a feature file (:func:`check_features`).
+        The comparison with stored features (:func:`check_features`).
     """
     slide: str
     probabilities: dict
@@ -170,7 +169,7 @@ def class_names(classes, n_classes):
 
 def predict_wsi(wsi, run, fold=0, k=256, encoder=DEFAULT_ENCODER, classes=None, device=None,
                 seed=None, coords=None, batch_size=64, tissue='hest', mpp=None, check=None,
-                check_key='features', out=None):
+                check_key=None, out=None):
     """Classify one whole-slide image with a trained ixtli run, from the slide file alone.
 
     Parameters
@@ -194,8 +193,8 @@ def predict_wsi(wsi, run, fold=0, k=256, encoder=DEFAULT_ENCODER, classes=None, 
     seed : int or None
         Seed of the draw of the k tiles; None draws from fresh entropy.
     coords : str or None
-        A file of tile coordinates of the slide (a feature file, or TRIDENT's
-        ``_patches.h5``), in place of LazySlide's tissue and tiles.
+        Tiles of the slide already laid, in place of laying them again: its store of LazySlide,
+        or an HDF5 file of coordinates, such as TRIDENT's ``_patches.h5``.
     batch_size : int
         Tiles given to the encoder at once.
     tissue : str or None
@@ -204,8 +203,9 @@ def predict_wsi(wsi, run, fold=0, k=256, encoder=DEFAULT_ENCODER, classes=None, 
     mpp : float or None
         Microns per pixel at level 0, for a slide whose metadata lack it.
     check : str or None
-        A feature file of the slide, to compare the features of the chosen tiles with
-        (:func:`check_features`); ``check_key`` is its dataset of features.
+        The slide's store of LazySlide, or an HDF5 file of its features, to compare the features
+        of the chosen tiles with (:func:`check_features`). ``check_key`` is the encoder's name in
+        the store (``encoder`` by default) or the dataset of the file (``features``).
     out : str or None
         Write the result as JSON there (:meth:`WSIPrediction.to_dict`).
 
@@ -216,21 +216,21 @@ def predict_wsi(wsi, run, fold=0, k=256, encoder=DEFAULT_ENCODER, classes=None, 
     Raises
     ------
     InputError
-        If the slide, the coordinates, the feature file, the run's ``run.yaml`` or its checkpoint
-        of the fold is missing, the encoder's features do not have the size the head takes, the
-        class names do not match the run, or the file of coordinates has no tile.
+        If the slide, the coordinates, the features to check, the run's ``run.yaml`` or its
+        checkpoint of the fold is missing, the encoder's features do not have the size the head
+        takes, the class names do not match the run, or there is no tile in ``coords``.
+    ixtli.data.features.MissingFeatures
+        If the store or file of ``coords`` or ``check`` lacks the tiles or the features.
     ixtli.lazyslide.NoTiles
         If LazySlide finds no tissue, or the slide gives no microns per pixel and ``mpp`` is not
         given, or was scanned below 20x.
     ixtli.lazyslide.ModelUnavailable
         If LazySlide does not have the model or cannot download its weights.
-    ixtli.lazyslide.MissingDependency
-        If LazySlide is needed and not installed.
     """
     begin = time.perf_counter()
     wsi, run = os.fspath(wsi), os.fspath(run)
     device = device or ('cuda' if torch.cuda.is_available() else 'cpu')
-    for label, path in (('slide', wsi), ('coordinates', coords), ('feature file', check)):
+    for label, path in (('slide', wsi), ('coordinates', coords), ('features', check)):
         if path is not None and not os.path.exists(path):
             raise InputError(f'no {label} at {os.fspath(path)}')
     if not os.path.exists(os.path.join(run, 'run.yaml')):
@@ -271,8 +271,10 @@ def predict_wsi(wsi, run, fold=0, k=256, encoder=DEFAULT_ENCODER, classes=None, 
                                      rng=np.random.default_rng(draw), batch_size=batch_size,
                                      device=device, times=times)
     chosen = grid_coords[result.tiles]
-    report = None if check is None else check_features(check, chosen, result.features, head,
-                                                       device, check_key)
+    report = None
+    if check is not None:
+        report = check_features(check, check_key or (name if is_store(check) else 'features'),
+                                chosen, result.features, head, device)
     times['total'] = time.perf_counter() - begin
 
     prediction = WSIPrediction(
@@ -300,12 +302,12 @@ def summary(result):
     if result.check:
         c = result.check
         lines += [f'check against {c["file"]}:',
-                  f'  tiles compared: {c["tiles"]} ({c["missing"]} not in the file)',
+                  f'  tiles compared: {c["tiles"]} ({c["missing"]} not in it)',
                   f'  cosine similarity of the features: min {c["min_cosine"]:.4f}, '
                   f'mean {c["mean_cosine"]:.4f}',
                   f'  largest difference in probability: {c["max_probability_difference"]:.4f}',
-                  '  OK: the encoder reproduces the features of the file' if c['ok'] else
-                  '  MISMATCH: the encoder does not prepare the tiles as the features of the file were']
+                  '  OK: the encoder reproduces the stored features' if c['ok'] else
+                  '  MISMATCH: the encoder does not prepare the tiles as the stored features were']
     return '\n'.join(lines)
 
 
@@ -329,13 +331,13 @@ def build_parser():
     p.add_argument('--out', default=None,
                    help='write the result as JSON: probabilities, chosen tiles, times')
     p.add_argument('--coords', default=None,
-                   help="tile coordinates of the slide (a feature .h5, or TRIDENT's _patches.h5), "
-                        "in place of LazySlide's tissue and tiles")
+                   help="the slide's store of LazySlide (SLIDE.zarr), to use its tiles in place of laying "
+                        "them again, or an HDF5 file of coordinates (TRIDENT's _patches.h5)")
     p.add_argument('--tissue', default='hest', choices=['hest', 'grandqc', 'pathprofiler', 'thresholds'],
                    help="LazySlide's tissue model, or its thresholds, without a network")
     p.add_argument('--check', default=None,
-                   help="a feature file of the slide: compare its features of the chosen tiles "
-                        "with the encoder's")
+                   help="the slide's store of LazySlide, or an HDF5 file of features: compare its "
+                        "features of the chosen tiles with the encoder's")
     p.add_argument('--batch-size', type=int, default=64, help='tiles given to the encoder at once')
     p.add_argument('--mpp', type=float, default=None,
                    help='microns per pixel at level 0, for a slide whose metadata lack it')
@@ -351,7 +353,7 @@ def run_command(args, **options):
                              coords=args.coords, batch_size=args.batch_size,
                              tissue=None if args.tissue == 'thresholds' else args.tissue,
                              mpp=args.mpp, check=args.check, out=args.out, **options)
-    except (MissingDependency, ModelUnavailable, NoTiles, InputError) as e:
+    except (MissingFeatures, ModelUnavailable, NoTiles, InputError) as e:
         raise SystemExit(f'ixtli-predict: {e}') from None
     print(summary(result))
     if args.out:

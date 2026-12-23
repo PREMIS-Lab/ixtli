@@ -6,8 +6,11 @@ import numpy as np
 import pandas as pd
 import pytest
 import torch
+from PIL import Image
 
 from ixtli import config, inference
+from ixtli.data.cohort import read_labels, read_split
+from ixtli.data.features import read_features
 from ixtli.data.slides import read_coords, read_thumbnail
 from ixtli.data.synthetic import make_cohort
 from ixtli.train import ixtli as train_ixtli
@@ -17,7 +20,7 @@ EXAMPLES = os.path.join(os.path.dirname(__file__), '..', 'examples')
 
 @pytest.fixture(scope='module')
 def cohort(tmp_path_factory):
-    """Twelve slides of two classes, stored as images, with two folds."""
+    """Twelve slides of two classes with their stores of LazySlide, and two folds."""
     return make_cohort(tmp_path_factory.mktemp('cohort'))
 
 
@@ -52,8 +55,7 @@ def test_train_and_infer(cohort, tmp_path):
     tiles = inference.sample_tiles(scores, 8, np.random.default_rng(0), settings.get('sample_temperature', 1.0))
     assert len(set(tiles.tolist())) == 8
     assert np.array_equal(np.sort(inference.sample_tiles(scores, len(scores) + 1, None)), np.arange(len(scores)))
-    with h5py.File(c.feature_path('slide00'), 'r') as f:
-        x = torch.from_numpy(f['features'][:])
+    x = torch.from_numpy(read_features(c.feature_path('slide00'), c.feature_key))
     p = inference.predict(head, x, tiles)
     assert p.shape == (2,) and np.isclose(p.sum(), 1.0)
     assert np.allclose(p, inference.predict(head, x[torch.as_tensor(tiles)]), atol=1e-6), \
@@ -103,10 +105,45 @@ def test_ixtli_with_other_heads(cohort, tmp_path, head):
         assert f'head: {head}' in fh.read()
     c = config.load_cohort(cohort)
     model = inference.load_head(run, 0, c.feature_dim, c.n_classes)
-    with h5py.File(c.feature_path('slide00'), 'r') as f:
-        x = torch.from_numpy(f['features'][:])
+    x = torch.from_numpy(read_features(c.feature_path('slide00'), c.feature_key))
     p = inference.predict(model, x, np.arange(8))
     assert p.shape == (2,) and np.isclose(p.sum(), 1.0, atol=1e-5)
+
+
+def test_a_cohort_of_images_with_hdf5_features(cohort, tmp_path):
+    """Slides stored as images, with their tiles and features in HDF5 files, train the same way."""
+    c, root = config.load_cohort(cohort), tmp_path / 'hdf5'
+    for folder in ('features', 'images'):
+        (root / folder).mkdir(parents=True)
+    for slide in read_labels(c):
+        coords, size = read_coords(c, slide)
+        with h5py.File(root / 'features' / f'{slide}.h5', 'w') as f:
+            f['features'] = read_features(c.feature_path(slide), c.feature_key)
+            f['coords'] = coords
+            f['coords'].attrs['level_dim'] = size
+        Image.open(c.slide_path('wsi', slide)).save(root / 'images' / f'{slide}.png')
+    (root / 'cohort.yaml').write_text(
+        f'name: hdf5\nclasses: [a, b]\nlabels: {c.labels}\nsplits: {c.splits}\nfolds: 2\n'
+        'features:\n  path: features/{slide_id}.h5\n  dim: 16\nslides:\n  image: images/{slide_id}.png\n')
+    train(str(root / 'cohort.yaml'), str(tmp_path / 'outputs'), '--folds', '0', '--epochs', '1',
+          '--unet-arch', 'simple')
+    history = pd.read_csv(tmp_path / 'outputs' / 'hdf5' / 'ixtli_seed0' / 'history_fold_0.csv')
+    assert len(history) == 1 and np.isfinite(history.train_loss[0])
+
+
+def test_the_features_of_a_cohort_file(tmp_path):
+    def load(features, slides='wsi: "slides/{slide_id}.svs"'):
+        path = tmp_path / 'cohort.yaml'
+        path.write_text('name: c\nclasses: [a, b]\nlabels: l.csv\nsplits: s\n'
+                        f'features: {{dim: 4, {features}}}\nslides: {{{slides}}}\n')
+        return config.load_cohort(str(path))
+    assert load('key: uni').feature_path('x.1') == str(tmp_path / 'slides' / 'x.1.zarr'), "LazySlide's default"
+    assert load('key: uni, path: "stores/{slide_id}.zarr"').feature_path('x') == str(tmp_path / 'stores' / 'x.zarr')
+    assert load('path: "h5/{slide_id}.h5"').feature_key == 'features'
+    with pytest.raises(SystemExit, match='needs key'):
+        load('')
+    with pytest.raises(SystemExit, match='needs a path'):
+        load('key: uni', 'image: "{slide_id}.png"')
 
 
 def test_example_inference_script(cohort, tmp_path):
@@ -119,11 +156,10 @@ def test_example_inference_script(cohort, tmp_path):
 
 
 def test_example_cohort_file(monkeypatch):
-    from ixtli.data.cohort import read_labels, read_split
     monkeypatch.setenv('IXTLI_DATA', '/data')
     c = config.load_cohort(os.path.join(EXAMPLES, 'cohort.yaml'))
     assert c.classes == ('ER-', 'ER+') and c.feature_dim == 768
-    assert c.feature_path('s') == '/data/tcga_brca/features_conch_v15/s.h5'
+    assert c.feature_path('s') == '/data/tcga_brca/slides/s.zarr' and c.feature_key == 'conch_v1.5'
     labels = read_labels(c)
     split = read_split(c, 0)
     ids = [s for part in ('train', 'val', 'test') for s in split[part]]
