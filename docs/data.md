@@ -55,6 +55,9 @@ serve too, but `ixtli-predict` lays those of `lay_tiles` unless it is given the 
 A store also keeps the metadata of the slide's file (the scan date and the file name, among others):
 handle it with the same care as the slide before sharing it.
 
+A store is a directory of some 75 small files. On a network disk, `ixtli-train --feature-cache DIR`
+copies the features once to a local directory, and training then takes as long as from HDF5 files.
+
 ## HDF5 files
 
 Features that were extracted with another tool are read from one HDF5 file per slide, named by

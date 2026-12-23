@@ -55,10 +55,10 @@ probabilities and the time of each step; `--out` also writes them, with the coor
 chosen tiles, to a JSON file. The draw is random, as in training; `--seed` makes it
 reproducible. `ixtli-predict --help` lists the other options.
 
-The HEST model reads the slide at 1 micron per pixel and takes from half a minute to five minutes
-per slide on a GPU, most of the time of the command. `--tissue thresholds` finds the tissue in
-seconds without a network, and `--coords SLIDE.zarr` takes the tiles of a slide that LazySlide has
-already processed (below). The same from Python:
+The HEST model reads the slide at 1 micron per pixel and takes from ten seconds to five minutes per
+slide on a GPU, on large slides most of the time of the command. `--tissue thresholds` finds the
+tissue in seconds without a network, and `--coords SLIDE.zarr` takes the tiles of a slide that
+LazySlide has already processed (below). The same from Python:
 
 ```python
 from ixtli.predict import predict_wsi
