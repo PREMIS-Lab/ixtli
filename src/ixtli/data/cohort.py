@@ -20,7 +20,7 @@ PARTITIONS = ('train', 'val', 'test')
 
 @dataclasses.dataclass(frozen=True)
 class Slide:
-    """A labelled slide with its feature file."""
+    """A labelled slide with the path of its features: a store of LazySlide or an HDF5 file."""
 
     slide_id: str
     label: int
@@ -62,7 +62,7 @@ def read_split(cohort, fold):
 
 
 def fold_slides(cohort, fold, partitions, labels=None):
-    """Slides of the given partitions of one fold that have a label and a feature file.
+    """Slides of the given partitions of one fold that have a label and features.
 
     Parameters
     ----------

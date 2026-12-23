@@ -1,33 +1,40 @@
 """A small synthetic cohort in the input format of the library, for examples and tests.
 
-``make_cohort`` writes twelve slides of two classes, stored as images, with two folds:
+``make_cohort`` writes twelve small slides of two classes, each with the store of LazySlide that
+holds its tiles and their features, and two folds:
 
 ::
 
     <root>/cohort.yaml              the cohort file
     <root>/labels.csv               slide_id, label, case_id
     <root>/splits/splits_{k}.csv    train, val, test
-    <root>/features/{slide_id}.h5   features [N, dim] and coords [N, 2] with their attributes
-    <root>/images/{slide_id}.png    the slide image, 512 x 512 px, read for its thumbnail
+    <root>/slides/{slide_id}.tif    the slide, 512 x 512 px of noise
+    <root>/slides/{slide_id}.zarr   its store: the tiles and the features ``synthetic``
 
-The tiles lie on a grid of step 16 px at level 0, and a quarter of the tiles of each slide
-carry the class in their first feature, so that a selector can learn where the signal is.
+The tiles are 16 px wide, and a quarter of the tiles of each slide carry the class in their first
+feature, so that a selector can learn where the signal is. The features are drawn at random; no
+encoder is run.
 """
 import csv
 
-import h5py
+import lazyslide as zs
 import numpy as np
 import pandas as pd
-from PIL import Image
+import tifffile
+from wsidata import TileSpec
+from wsidata.io import add_features, add_tiles
+
+from ixtli.data.features import TILES
 
 DIM, SIZE = 16, 512
-STEP = 16  # level-0 side of a 20x tile of the synthetic slides
+STEP = 16  # side of a tile
+MPP = 0.5
 
 
 def make_cohort(root, name='synthetic', dim=DIM, classes=('a', 'b'), seed=0, prefix='slide'):
     """Write the synthetic cohort under ``root`` (a ``pathlib.Path``); the cohort file's path."""
     rng = np.random.default_rng(seed)
-    for d in ('features', 'images', 'splits'):
+    for d in ('slides', 'splits'):
         (root / d).mkdir(parents=True, exist_ok=True)
     rows = []
     side = SIZE // STEP
@@ -39,13 +46,14 @@ def make_cohort(root, name='synthetic', dim=DIM, classes=('a', 'b'), seed=0, pre
         coords = coords[np.lexsort((coords[:, 1], coords[:, 0]))]
         feats = rng.normal(size=(n, dim)).astype(np.float32)
         feats[: n // 4, 0] += 3.0 * (1 if label else -1)
-        with h5py.File(root / 'features' / f'{sid}.h5', 'w') as f:
-            f['features'] = feats
-            f['coords'] = coords
-            f['coords'].attrs.update({'level_dim': np.array([SIZE, SIZE]), 'patch_size_level0': STEP,
-                                      'patch_size': 256, 'target_magnification': 20})
         img = rng.integers(120, 255, size=(SIZE, SIZE, 3), dtype=np.uint8)
-        Image.fromarray(img).save(root / 'images' / f'{sid}.png')
+        path = root / 'slides' / f'{sid}.tif'
+        tifffile.imwrite(path, img, tile=(256, 256), photometric='rgb', resolution=(1e4 / MPP,) * 2,
+                         resolutionunit='CENTIMETER')
+        wsi = zs.open_wsi(path)
+        add_tiles(wsi, TILES, coords, TileSpec(STEP, STEP, STEP, STEP, mpp=MPP), np.zeros(n, dtype=int))
+        add_features(wsi, f'synthetic_{TILES}', TILES, feats)
+        wsi.write()
         rows.append({'slide_id': sid, 'label': label, 'case_id': f'case{i:02d}'})
     pd.DataFrame(rows).to_csv(root / 'labels.csv', index=False)
     ids = [r['slide_id'] for r in rows]
@@ -60,6 +68,6 @@ def make_cohort(root, name='synthetic', dim=DIM, classes=('a', 'b'), seed=0, pre
                 w.writerow([train[j], val[j] if j < len(val) else '', test[j] if j < len(test) else ''])
     (root / 'cohort.yaml').write_text(
         f'name: {name}\nclasses: [{", ".join(classes)}]\nlabels: labels.csv\nsplits: splits\n'
-        f'folds: 2\nfeatures:\n  path: features/{{slide_id}}.h5\n  dim: {dim}\n'
-        'slides:\n  image: images/{slide_id}.png\n')
+        f'folds: 2\nfeatures:\n  key: synthetic\n  dim: {dim}\n'
+        'slides:\n  wsi: slides/{slide_id}.tif\n')
     return str(root / 'cohort.yaml')

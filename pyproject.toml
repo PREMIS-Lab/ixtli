@@ -7,7 +7,7 @@ name = "ixtli"
 dynamic = ["version"]
 description = "Whole-slide image classification from a few tiles chosen on the thumbnail: a U-Net selector and an attention-MIL head trained together."
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.11.5"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [
@@ -25,28 +25,33 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Image Processing",
     "Topic :: Scientific/Engineering :: Medical Science Apps.",
 ]
+# LazySlide segments the tissue, lays the tiles, runs the encoders and stores their features. It
+# changes its API between minor versions, so raise its bound, and that of wsidata, with the tests.
+# einops and einops-exts are for its CONCH v1.5.
 dependencies = [
-    "h5py>=3.10",
-    "numpy>=1.26",
+    "einops>=0.8.1",
+    "einops-exts>=0.0.4",
+    "h5py>=3.11",
+    "lazyslide>=0.14.1,<0.15",
+    "lazyslide-models>=0.2",
+    "numpy>=2.0",
+    "opencv-python-headless>=4.10.0.84",
     "openslide-bin>=4.0.0.2",
-    "openslide-python>=1.4",
-    "pandas>=2.1",
+    "openslide-python>=1.4.1",
+    "pandas>=2.2.2",
     "pillow>=10.1",
     "pyyaml>=6.0.1",
-    "scikit-learn>=1.3",
-    "torch>=2.2",
-    "torchvision>=0.17",
+    "scikit-learn>=1.5",
+    "spatialdata>=0.7.3",
+    "tifffile>=2024.1.30",
+    "torch>=2.4",
+    "torchvision>=0.19",
     "tqdm>=4.66",
+    "wsidata>=0.12,<0.13",
+    "zarr>=3.1.2",
 ]
 
 [project.optional-dependencies]
-# Tissue, tiles and patch encoders (ixtli.lazyslide). LazySlide changes its API between minor
-# versions, so raise the bound with its tests. einops and einops-exts are for CONCH v1.5.
-lazyslide = [
-    "einops>=0.8.1",
-    "einops-exts>=0.0.4",
-    "lazyslide>=0.14,<0.15",
-]
 dev = [
     "pytest>=8.3",
 ]

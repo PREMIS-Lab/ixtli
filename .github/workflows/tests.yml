@@ -16,15 +16,10 @@ jobs:
       matrix:
         python-version: ["3.11", "3.12", "3.13"]
         resolution: [highest]
-        extras: [dev]
         include:
-          - python-version: "3.12"
-            resolution: highest
-            extras: dev,lazyslide
           # The lower bounds of the dependencies in pyproject.toml.
           - python-version: "3.11"
             resolution: lowest-direct
-            extras: dev
     steps:
       - uses: actions/checkout@v6
         with:
@@ -37,5 +32,5 @@ jobs:
           python -m pip install uv
           uv pip install --system --resolution ${{ matrix.resolution }} \
               --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match \
-              ".[${{ matrix.extras }}]"
+              ".[dev]"
       - run: pytest -q

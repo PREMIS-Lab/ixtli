@@ -15,13 +15,11 @@ splits: splits                # splits_{k}.csv, each with the columns train, val
 folds: 1                      # number of split files; the paper has 10
 
 features:
-  # One HDF5 file per slide: the tile features under `key` [N, dim] and the level-0
-  # coordinates of the tiles' top-left corners under `coords` [N, 2] (as written by TRIDENT).
-  path: ${IXTLI_DATA}/tcga_brca/features_conch_v15/{slide_id}.h5
-  key: features
-  dim: 768                    # CONCH v1.5
+  # The features LazySlide extracted, read from its store of each slide: {slide_id}.zarr, next
+  # to the slide unless `path` names another place (docs/data.md).
+  key: conch_v1.5             # the encoder, by its name in LazySlide
+  dim: 768                    # the size of its features
 
 slides:
-  # The source of each slide's thumbnail: a whole-slide image read with OpenSlide. A cohort
-  # stored as images gives `thumbnail` or `image` instead (see the synthetic cohort).
+  # The whole-slide images, read with OpenSlide for their thumbnails.
   wsi: ${IXTLI_DATA}/tcga_brca/slides/{slide_id}.svs

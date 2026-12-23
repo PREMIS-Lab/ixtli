@@ -3,7 +3,8 @@
 A cohort is described by one YAML file. Paths may contain environment variables, written
 ``${NAME}``; relative paths are relative to the cohort file; per-slide paths contain the
 placeholder ``{slide_id}``. A cohort file names the label table, the directory of split files,
-the per-slide feature files and the source of each slide's thumbnail. Two optional blocks are
+the slides and the features of their tiles, which are read from the store LazySlide keeps for
+each slide (:mod:`ixtli.data.features`). Two optional blocks are
 kept for the programs built on the library, such as the experiments of the paper
 (``ixtli-experiments``): ``baseline``, the training recipe of a model trained on every tile,
 and ``competitors``, further per-slide inputs (features of the 10x and 5x grids aligned on the
@@ -26,7 +27,7 @@ Example
     labels: labels.csv
     splits: splits
     features:
-      path: ${IXTLI_DATA}/tcga_brca/features_conch_v15/{slide_id}.h5
+      key: conch_v1.5
       dim: 768
     slides:
       wsi: ${IXTLI_DATA}/tcga_brca/slides/{slide_id}.svs
@@ -65,16 +66,19 @@ class Cohort:
     folds : int
         Number of split files.
     features : str
-        Path pattern of the feature file of a slide: an HDF5 file with the tile features
-        under ``feature_key`` and, unless ``coords`` is given, the level-0 tile coordinates
-        under ``coords``.
+        Path pattern of the store LazySlide keeps for a slide, with its tiles and their
+        features: ``features.path`` in the cohort file, or LazySlide's default, the path of the
+        slide with the suffix ``.zarr``. A path without that suffix is an HDF5 file with the
+        tile features under ``feature_key`` and, unless ``coords`` is given, the level-0 tile
+        coordinates under ``coords``.
     feature_key : str
-        Dataset of the tile features in the feature file.
+        The encoder of the features, by its name in LazySlide (``conch_v1.5``), or the dataset of
+        the features in the HDF5 files (``features`` by default).
     feature_dim : int
         Width of a tile feature.
     coords : str or None
-        Path pattern of a separate HDF5 file with the tile coordinates, for cohorts whose
-        feature files hold features only.
+        Path pattern of a separate HDF5 file with the tile coordinates, for HDF5 files that hold
+        features only.
     wsi : str or None
         Path pattern of the whole-slide image, read with OpenSlide.
     thumbnail : str or None
@@ -161,6 +165,15 @@ def load_cohort(path):
     slides = raw.get('slides') or {}
     if not (slides.get('wsi') or slides.get('thumbnail') or slides.get('image')):
         raise SystemExit(f'{path}: slides needs one of wsi, thumbnail or image')
+    features, feature_key = feats.get('path'), feats.get('key')
+    if features is None:                                # where LazySlide keeps it by default
+        if not slides.get('wsi'):
+            raise SystemExit(f'{path}: features needs a path when the cohort has no wsi')
+        features = os.path.splitext(slides['wsi'])[0] + '.zarr'
+    if feature_key is None:
+        if features.endswith('.zarr'):
+            raise SystemExit(f'{path}: features needs key, the name of the encoder in LazySlide')
+        feature_key = 'features'
     competitors = dict(raw.get('competitors') or {})
     for key in COMPETITOR_PATHS:
         if key in competitors:
@@ -171,8 +184,8 @@ def load_cohort(path):
         labels=_expand(raw['labels'], path),
         splits=_expand(raw['splits'], path),
         folds=int(raw.get('folds', 10)),
-        features=_expand(feats['path'], path),
-        feature_key=feats.get('key', 'features'),
+        features=_expand(features, path),
+        feature_key=feature_key,
         feature_dim=int(feats['dim']),
         coords=_expand(raw.get('coords'), path),
         wsi=_expand(slides.get('wsi'), path),

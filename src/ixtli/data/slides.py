@@ -1,32 +1,32 @@
-"""Thumbnails, tile coordinates, tile images and feature bags of a slide.
+"""Thumbnails, tile coordinates, tile images and feature bags of the slides of a cohort.
 
 A slide's thumbnail is read once, resized to a square of the selector's input size, and
 stored together with the slide's level-0 size, which places each tile on the thumbnail
-grid. Tile features and coordinates come from HDF5 files; feature bags can be copied once
-to a local directory, since every training step reads the whole bag.
+grid. The tiles and their features come from the store LazySlide keeps for each slide, or from
+HDF5 files (:mod:`ixtli.data.features`); feature bags can be copied once to a local directory,
+since every training step reads the whole bag.
 
 The thumbnail of a whole-slide image is OpenSlide's ``get_thumbnail`` at the requested
 size, resized to a square with Lanczos filtering; the level-0 size is the slide's. For a
 cohort stored as images, the thumbnail is the cohort's thumbnail file or, without one, the
-full image, and the level-0 size is the ``level_dim`` attribute stored with the tile
-coordinates, or the full image's own size.
+full image, and the level-0 size is the one stored with the tile coordinates, or the full
+image's own size.
 
-At deployment the tiles are read from the whole-slide image as the tool that extracted the
-features, TRIDENT or LazySlide, reads them (:func:`read_tiles`), so that an encoder given these
-tiles returns the features the model was trained on.
+At deployment the tiles are read from the whole-slide image as LazySlide reads them for its
+features (:func:`read_tiles`), so that an encoder given these tiles returns the features the
+model was trained on.
 """
-import functools
 import hashlib
 import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
 
-import h5py
+import cv2
 import numpy as np
 import torch
 from PIL import Image
 from tqdm import tqdm
 
+from ixtli.data.features import count_features, read_features, read_tile_coords
 from ixtli.utils.openslide import openslide
 
 # Largest smallest-level size read to make a thumbnail (2^30 px, 4 GB as RGBA). A slide
@@ -64,13 +64,8 @@ def read_coords(cohort, slide_id):
     -------
     coords : ndarray, shape (N, 2)
     level0_size : (int, int) or None
-        The ``level_dim`` attribute of the ``coords`` dataset.
     """
-    with h5py.File(cohort.coords_path(slide_id), 'r') as f:
-        ds = f['coords']
-        coords = np.asarray(ds[:])
-        dims = ds.attrs.get('level_dim')
-    return coords, (int(dims[0]), int(dims[1])) if dims is not None else None
+    return read_tile_coords(cohort.coords_path(slide_id))
 
 
 def read_thumbnail(cohort, slide_id, size):
@@ -107,7 +102,7 @@ def read_thumbnail(cohort, slide_id, size):
         _, level0 = read_coords(cohort, slide_id)
         if level0 is None:
             if not full:
-                raise ValueError(f'{slide_id}: level-0 size unknown (no coords level_dim)')
+                raise ValueError(f'{slide_id}: level-0 size unknown (not stored with the tile coordinates)')
             level0 = img.size
         thumb = img.convert('RGB')
     thumb = thumb.resize((size, size), Image.Resampling.LANCZOS)
@@ -131,51 +126,6 @@ def wsi_thumbnail(slide, size, name='slide'):
     return np.asarray(thumb, dtype=np.uint8), (int(level0[0]), int(level0[1]))
 
 
-@dataclass(frozen=True)
-class TileGrid:
-    """The size of the tiles of a slide: ``patch_size``, the side in pixels at the target
-    magnification, and ``downsample``, the level-0 pixels per target pixel (2 for 20x tiles
-    on a 40x slide). ``read_level`` and ``read_size``, the pyramid level and the side in its
-    pixels, say how LazySlide read the tiles for their features (:mod:`ixtli.lazyslide`); without
-    them the tiles are read as TRIDENT does (:func:`read_tiles`)."""
-    patch_size: int
-    downsample: float
-    read_level: int | None = None
-    read_size: int | None = None
-
-    @classmethod
-    def from_attrs(cls, attrs):
-        """The grid of the attributes of a ``coords`` dataset: ``patch_size`` with TRIDENT's
-        ``level0_magnification`` and ``target_magnification``, or with ``patch_size_level0``;
-        ``read_level`` and ``read_size`` are optional."""
-        if 'patch_size' not in attrs:
-            raise ValueError('the coords have no patch_size attribute')
-        patch_size = int(attrs['patch_size'])
-        if 'level0_magnification' in attrs and 'target_magnification' in attrs:
-            downsample = float(attrs['level0_magnification']) / float(attrs['target_magnification'])
-        elif 'patch_size_level0' in attrs:
-            downsample = float(attrs['patch_size_level0']) / patch_size
-        else:
-            raise ValueError('the coords give neither the magnifications nor patch_size_level0')
-        if 'read_level' in attrs and 'read_size' in attrs:
-            return cls(patch_size, downsample, int(attrs['read_level']), int(attrs['read_size']))
-        return cls(patch_size, downsample)
-
-
-def read_tile_grid(path):
-    """Level-0 tile coordinates and their :class:`TileGrid` from an HDF5 file with a ``coords``
-    dataset: a feature file (``docs/data.md``) or the coordinates of TRIDENT's patching step.
-
-    Returns
-    -------
-    coords : ndarray of int, shape (N, 2)
-    grid : TileGrid
-    """
-    with h5py.File(path, 'r') as f:
-        ds = f['coords']
-        return np.asarray(ds[:]).astype(np.int64), TileGrid.from_attrs(dict(ds.attrs))
-
-
 def tile_level(level_downsamples, downsample, tolerance=0.1):
     """The pyramid level TRIDENT's patcher reads a tile from: the level whose downsample is
     within ``tolerance`` of ``downsample``, else the highest level below it, else, for a tile
@@ -188,34 +138,15 @@ def tile_level(level_downsamples, downsample, tolerance=0.1):
     return next(level for level, d in enumerate(level_downsamples) if d >= downsample)
 
 
-@functools.lru_cache(maxsize=8)
-def _area_weights(source, target):
-    """Share of each of ``source`` pixels in each of ``target`` pixels: float32 [target, source]."""
-    edges = np.arange(target + 1) * (source / target)
-    pixels = np.arange(source)
-    overlap = np.minimum(edges[1:, None], pixels + 1) - np.maximum(edges[:-1, None], pixels)
-    return (np.clip(overlap, 0, None) * (target / source)).astype(np.float32)
-
-
-def shrink(image, size):
-    """A square RGB image reduced to ``size`` pixels by averaging the area under each pixel, as
-    OpenCV's ``INTER_AREA``, with which LazySlide reduces its tiles."""
-    pixels = np.asarray(image, dtype=np.float32)
-    weights = _area_weights(len(pixels), size)
-    rows = (weights @ pixels.reshape(len(pixels), -1)).reshape(size, -1, 3)
-    out = (weights @ rows.transpose(1, 0, 2).reshape(len(pixels), -1)).reshape(size, size, 3)
-    return Image.fromarray((out.transpose(1, 0, 2) + 0.5).astype(np.uint8))
-
-
 def read_tiles(slide, coords, grid):
     """Images of the tiles at ``coords``, read as they were for the features of the slide.
 
     Each tile covers ``patch_size * downsample`` level-0 pixels. It is read with OpenSlide's
-    ``read_region`` from the level of :func:`tile_level`, at that level's integer downsample,
-    converted to RGB, and resized to ``patch_size`` with PIL's default filter, as TRIDENT's
-    ``WSIPatcher`` does with ``pil=True``. A grid of LazySlide (``read_level``, ``read_size``) is
-    read as LazySlide does: ``read_size`` pixels of that level, reduced by :func:`shrink`. An
-    encoder's own transforms then apply to these images.
+    ``read_region`` as LazySlide does: ``read_size`` pixels of the pyramid level ``read_level``,
+    resized to ``patch_size`` by averaging the area under each pixel. The tiles of an HDF5 file,
+    whose grid does not give them, are read as TRIDENT's ``WSIPatcher`` does with ``pil=True``:
+    from the level of :func:`tile_level`, at that level's integer downsample, resized with PIL's
+    default filter. An encoder's own transforms then apply to these images.
 
     Parameters
     ----------
@@ -223,7 +154,7 @@ def read_tiles(slide, coords, grid):
         The open slide (any object with ``level_downsamples`` and ``read_region``).
     coords : ndarray, shape (N, 2)
         Level-0 ``(x, y)`` of the tiles' top-left corners.
-    grid : TileGrid
+    grid : ixtli.data.features.TileGrid
 
     Returns
     -------
@@ -238,10 +169,12 @@ def read_tiles(slide, coords, grid):
     tiles = []
     for x, y in np.asarray(coords):
         tile = slide.read_region((int(x), int(y)), level, (side, side)).convert('RGB')
-        if grid.read_level is not None and side > grid.patch_size:
-            tiles.append(shrink(tile, grid.patch_size))
-        else:
-            tiles.append(tile.resize((grid.patch_size, grid.patch_size)))
+        size = (grid.patch_size, grid.patch_size)
+        if grid.read_level is None:
+            tile = tile.resize(size)
+        elif tile.size != size:
+            tile = Image.fromarray(cv2.resize(np.array(tile), size, interpolation=cv2.INTER_AREA))
+        tiles.append(tile)
     return tiles
 
 
@@ -298,10 +231,10 @@ def thumbnail_tensor(thumb, device):
 class FeatureStore:
     """Feature bags of a cohort, optionally copied to a local directory as ``.npy`` files.
 
-    Bags keep the dtype of the feature file, so float16 features stay half the size in the
-    local copy and on the way to the device; ``tensor`` casts them to float32 on the device.
-    A copy is keyed by the absolute path of the feature file and the dataset name, and is
-    written under a temporary name and renamed.
+    Bags keep the stored dtype, so float16 features stay half the size in the local copy and on
+    the way to the device; ``tensor`` casts them to float32 on the device. A copy is keyed by the
+    absolute path of the store or file and the name of the features, and is written under a
+    temporary name and renamed.
     """
 
     def __init__(self, cohort, local_dir=None):
@@ -314,13 +247,12 @@ class FeatureStore:
         return os.path.join(self.local_dir, f'{tag.hexdigest()[:20]}.npy')
 
     def read(self, path):
-        """Features of one bag [N, D], in the dtype of the feature file."""
+        """Features of one bag [N, D], in the stored dtype."""
         if self.local_dir:
             local = self._local(path)
             if os.path.exists(local):
                 return np.load(local)
-        with h5py.File(path, 'r') as f:
-            return f[self.cohort.feature_key][:]
+        return read_features(path, self.cohort.feature_key)
 
     def copy_local(self, paths, workers=8):
         """Copy the bags not yet in the local directory."""
@@ -330,8 +262,7 @@ class FeatureStore:
 
         def one(path):
             out = self._local(path)
-            with h5py.File(path, 'r') as f:
-                a = f[self.cohort.feature_key][:]
+            a = read_features(path, self.cohort.feature_key)
             tmp = f'{out}.{os.getpid()}.part'
             with open(tmp, 'wb') as fh:
                 np.save(fh, a)
@@ -358,8 +289,7 @@ def slide_inputs(cohort, slide, thumbnails, grid):
     """
     thumb, level0 = thumbnails.get(slide.slide_id)
     coords, _ = read_coords(cohort, slide.slide_id)
-    with h5py.File(slide.features, 'r') as f:
-        n = int(f[cohort.feature_key].shape[0])
+    n = count_features(slide.features, cohort.feature_key)
     if n == 0 or len(coords) != n:
         return None
     gx, gy = tile_cells(coords, level0, grid)

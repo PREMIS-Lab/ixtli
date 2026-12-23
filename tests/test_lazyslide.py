@@ -1,20 +1,18 @@
 """ixtli.lazyslide on a small pyramidal slide: LazySlide lays the tiles and extracts features
-with a model registered for the test; no weights are downloaded. Needs the extra lazyslide."""
-import h5py
+with a model registered for the test; no weights are downloaded."""
+import lazyslide as zs
 import numpy as np
 import pytest
-import torch
-
-pytest.importorskip('lazyslide')
-import lazyslide as zs
 import tifffile
+import torch
 from lazyslide_models import MODEL_REGISTRY
 from lazyslide_models.base import ImageModel
 
 from ixtli import lazyslide as lz
 from ixtli import predict
-from ixtli.data.features import write_features
-from ixtli.data.slides import TileGrid, read_tile_grid, read_tiles
+from ixtli.data.features import (MissingFeatures, count_features, read_features, read_tile_coords,
+                                 read_tile_grid)
+from ixtli.data.slides import read_tiles
 from ixtli.utils.openslide import openslide
 from test_predict import DIM, PROJECTION, write_run
 
@@ -89,40 +87,59 @@ def test_slides_that_cannot_be_tiled(tmp_path, slide):
         lz.lay_tiles(wsi, tissue=None)
 
 
-def test_export_and_predict(tmp_path, slide):
-    """The file exported from LazySlide holds its features, and ixtli-predict lays the same tiles
-    in the same order and gives the chosen ones the same features."""
-    wsi = zs.open_wsi(slide, store=None)
+@pytest.fixture
+def store(slide):
+    """The slide processed as the README says: its store, next to it, with tiles and features."""
+    wsi = zs.open_wsi(slide)
     lz.lay_tiles(wsi, tissue=None)
     zs.tl.feature_extraction(wsi, 'colour', pbar=False)
-    out = str(tmp_path / 'features' / 'slide.h5')
-    lz.export(wsi, 'colour', out)
-    with h5py.File(out) as f:
-        assert f['features'].shape == (len(f['coords']), DIM) and f['features'].attrs['encoder'] == 'colour'
-        assert f['coords'].attrs['level_dim'].tolist() == [W, H] and f['coords'].attrs['read_size'] == 506
-        stored = f['features'][:]
-    coords, grid = read_tile_grid(out)
-    tiles = read_tiles(openslide.OpenSlide(slide), coords, grid)
-    theirs = [item['image'] for item in wsi.ds.tile_images('tiles')]
-    assert max(np.abs(np.asarray(a, dtype=int) - b).max() for a, b in zip(tiles, theirs)) <= 1
-    encoded = lz.LazySlideEncoder('colour')(tiles).numpy()
-    assert np.allclose(encoded, stored, atol=1e-3)
+    wsi.write()
+    return slide.replace('.tif', '.zarr')
 
+
+def test_the_store_of_a_slide(slide, store):
+    coords, grid = read_tile_grid(store)
+    assert (grid.read_level, grid.read_size) == (0, 506)
+    again, size = read_tile_coords(store)
+    assert np.array_equal(coords, again) and size == (W, H)
+    features = read_features(store, 'colour')
+    assert features.shape == (len(coords), DIM) and count_features(store, 'colour') == len(coords)
+    assert np.array_equal(read_features(store, 'colour_tiles'), features), 'the full name of the table'
+
+    # The tiles are read as LazySlide reads them, and get the features it stored.
+    tiles = read_tiles(openslide.OpenSlide(slide), coords, grid)
+    theirs = [item['image'] for item in zs.open_wsi(slide).ds.tile_images('tiles')]
+    assert all(np.array_equal(a, b) for a, b in zip(tiles, theirs, strict=True))
+    assert np.allclose(lz.LazySlideEncoder('colour')(tiles).numpy(), features, atol=1e-5)
+
+
+def test_predict_and_the_store(tmp_path, slide, store):
+    """ixtli-predict lays the tiles of the store in the same order and gives the chosen ones the
+    same features, and classifies from the tiles of the store as from its own."""
     run = write_run(tmp_path / 'run')
     options = dict(k=8, encoder='colour', device='cpu', seed=3)
-    laid = predict.predict_wsi(slide, run, tissue=None, check=out, **options)
-    given = predict.predict_wsi(slide, run, coords=out, **options)
+    laid = predict.predict_wsi(slide, run, tissue=None, check=store, **options)
+    given = predict.predict_wsi(slide, run, coords=store, **options)
     assert laid.check['missing'] == 0 and laid.check['ok']
     assert np.array_equal(laid.coords, given.coords) and laid.probabilities == given.probabilities
 
 
-def test_errors_name_the_cause(slide, tmp_path):
+def test_a_store_without_the_tiles_or_the_features(tmp_path, slide):
+    wsi = zs.open_wsi(slide)
+    wsi.write()
+    empty = slide.replace('.tif', '.zarr')
+    with pytest.raises(MissingFeatures, match='no tiles'):
+        read_tile_grid(empty)
+    with pytest.raises(MissingFeatures, match='no features of colour; it has: none'):
+        read_features(empty, 'colour')
+    with pytest.raises(SystemExit, match='ixtli-predict: .* has no tiles'):
+        predict.main(['--wsi', slide, '--run', write_run(tmp_path / 'run'), '--encoder', 'colour',
+                      '--device', 'cpu', '--coords', empty])
+
+
+def test_errors_name_the_cause():
     with pytest.raises(lz.ModelUnavailable, match='no model nothing'):
         lz.LazySlideEncoder('nothing')
     MODEL_REGISTRY['colour'] = lambda: (_ for _ in ()).throw(OSError('gated'))
     with pytest.raises(lz.ModelUnavailable, match='could not load colour .OSError: gated'):
         lz.LazySlideEncoder('colour')
-    with pytest.raises(KeyError, match='no features colour_tiles'):
-        lz.export(zs.open_wsi(slide, store=None), 'colour', str(tmp_path / 'x.h5'))
-    with pytest.raises(ValueError, match='3 tiles and 2 features'):
-        write_features(str(tmp_path / 'x.h5'), np.zeros((3, 2)), np.zeros((2, 4)), TileGrid(256, 2.0), (W, H))
